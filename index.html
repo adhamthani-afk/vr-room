@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://api.github.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://api.github.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&display=swap">
 <style>
 *{box-sizing:border-box}
@@ -31,11 +31,11 @@ h1{font-size:30px;line-height:1.1;margin:0}
 </style></head><body>
 <canvas id="c" tabindex="0" aria-label="3D room. Use the arrow keys to look around."></canvas>
 <p id="note" role="status" hidden></p>
-<div id="xr" hidden><button id="vr" class="main" hidden>Enter VR</button><button id="bg" aria-pressed="false" hidden>Background: city</button><button id="lock">Lock</button></div>
+<div id="xr" hidden><button id="vr" class="main" hidden>Enter VR</button><button id="bg">Background</button><button id="lock">Lock</button></div>
 <nav id="nav" hidden></nav>
 <div id="gate"><form id="form"><h1>VR room</h1><p>Enter your 12-character code.</p>
 <input id="code" aria-label="Code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20">
 <label><input type="checkbox" id="keep" checked> Remember on this device</label>
 <button class="main" id="open">Open</button><p id="msg" role="alert"></p></form></div>
-<script src="three.min.js"></script><script src="config.js"></script><script src="app.js?v=2"></script>
+<script src="three.min.js"></script><script src="config.js"></script><script src="app.js?v=3"></script>
 </body></html>
