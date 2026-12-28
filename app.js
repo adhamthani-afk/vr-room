@@ -295,7 +295,7 @@ const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,6
 const PLACES=[['equity','Equity',0],['stats','Statistics',80],['strategies','Strategies',-80],['calendar','Calendar',150],['risk','Risk',-146]];
 // over each screen, in the headset only: buttons that turn you to another screen
 // the last one opens the choice of background
-const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{if(desk){btn(g,zone,470,20,400,80,'Boards around me',()=>setDesk(false),false);btn(g,zone,900,20,260,80,'Smaller',()=>resize(-1),false);btn(g,zone,1190,20,260,80,'Bigger',()=>resize(1),false);btn(g,zone,1480,20,300,80,'Background',()=>openPicker(ringDeg),false);return;}PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Desk',()=>setDesk(true),false);btn(g,zone,1930,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Desk',()=>setDesk(true),false);btn(g,zone,1930,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 const picker=new Screen(0,52,1720,900,drawPicker,{r:3.5,high:1.75,y:2.2,fixed:true});picker.on=false;const paint0=picker.paint;picker.paint=function(){paint0.call(this);this.mesh.visible=this.on;};
 (async()=>{try{const x=await box(o=>o.get('photo'));if(x)await takePhoto(x);}catch(e){}queue.add(picker);setPlace(savedPlace);})();
@@ -314,7 +314,7 @@ let sizeNo=1;try{const q=localStorage.getItem('vrroom-size');if(q!==null&&SIZES[
 let MH=SIZES[sizeNo], DR=4.05*MH, DZ=DR-FAR; // height, radius of the curve (bigger screens = flatter curve, so the outer ones never end up beside you), its centre
 const deskG=new THREE.Group();deskG.visible=false;ring.add(deskG);
 function resize(step){ const n=Math.max(0,Math.min(SIZES.length-1,sizeNo+step));if(n==sizeNo)return;sizeNo=n;MH=SIZES[n];DR=4.05*MH;DZ=DR-FAR;try{localStorage.setItem('vrroom-size',n);}catch(e){}
-  deskG.traverse(o=>{if(o.geometry)o.geometry.dispose();});deskG.clear();for(const k in S)S[k].deskGeo.dispose();const at=ringDeg;deskParts();setDesk(true);ringDeg=ringTo=at; }
+  deskG.traverse(o=>{if(o.geometry)o.geometry.dispose();});deskG.clear();for(const k in S)S[k].deskGeo.dispose();const at=ringDeg;deskParts();setDesk(true,true);ringDeg=ringTo=at; }
 const DESK={stats:[-1,1],equity:[0,1],calendar:[1,1],strategies:[-1,0],trades:[0,0],risk:[1,0]}, DORDER=Object.keys(DESK);
 function deskParts(){
   const arc=k=>MH*S[k].w/S[k].h/DR, dark=new THREE.MeshBasicMaterial({color:lin('#08080a'),side:THREE.BackSide}),metal=new THREE.MeshStandardMaterial({color:lin('#2b2b2f'),roughness:.4,metalness:.3});
@@ -329,13 +329,14 @@ function deskParts(){
   const fl=new THREE.Shape();fl.absarc(0,0,ro+.25,Math.PI/2-A-.08,Math.PI/2+A+.08,false);fl.absarc(0,0,ri-.2,Math.PI/2+A+.08,Math.PI/2-A-.08,true);
   const shade=new THREE.Mesh(new THREE.ShapeGeometry(fl,48),new THREE.MeshBasicMaterial({color:'#000000',transparent:true,opacity:.32,depthWrite:false}));shade.rotation.x=-Math.PI/2;shade.position.set(0,.007,DZ);deskG.add(shade);
 }
-function showTabs(on=R.xr.isPresenting){ tabs.forEach((s,i)=>{const w=on&&(!desk||i==0);if(w)s.paint();s.mesh.visible=w;}); }
-function setDesk(on){
-  const m=tabs[0].mesh;m.scale.setScalar(on?.45:1);m.position.y=on?.86:3.5; // on the desk the buttons lie in front of the screens
+// the desk's own buttons, on the desk in front of the screens (headset only; the page has the same ones at the top)
+const bar=new Screen(0,72,2000,170,(g,w,h,zone)=>{let x=60;[['Bigger',340,()=>resize(1),sizeNo<SIZES.length-1],['Smaller',340,()=>resize(-1),sizeNo>0],['Background',450,()=>openPicker(ringDeg),true],['Boards around me',630,()=>setDesk(false),true]].forEach(b=>{g.globalAlpha=b[3]?1:.45;btn(g,zone,x,25,b[1],120,b[0],b[2]);g.globalAlpha=1;x+=b[1]+40;});},{r:1.5,high:.16,y:.87});
+function showTabs(on=R.xr.isPresenting){ [...tabs,bar].forEach(s=>{const w=on&&(s==bar)==desk;if(w)s.paint();s.mesh.visible=w;}); }
+function setDesk(on,stay){
   if(!S.equity.deskGeo)deskParts();desk=on;try{localStorage.setItem('vrroom-layout',on?'desk':'ring');}catch(e){}
   for(const k in S){const s=S[k];s.mesh.geometry=on?s.deskGeo:s.ringGeo;s.mesh.position.set(0,on?s.spot.y:2.3,on?DZ:0);if(s.deskOnly&&!on)s.mesh.visible=false;}
   deskG.visible=on;tableG.visible=!on&&!!M;ringDeg=ringTo=0;ring.rotation.y=0;picker.on=false;picker.mesh.visible=false;picker.mesh.scale.setScalar(on?.5:1);picker.mesh.position.y=on?EYE+.1:2.2;
-  if(M)queue.add(S.trades);showTabs();$('lay').textContent=on?'Boards around me':'Desk with 6 screens';$('all').hidden=!on;if(!R.xr.isPresenting)go(on?'all':'equity',true);
+  if(M)queue.add(S.trades);showTabs();$('lay').textContent=on?'Boards around me':'Desk with 6 screens';$('all').hidden=$('big').hidden=$('small').hidden=!on;$('big').disabled=sizeNo==SIZES.length-1;$('small').disabled=sizeNo==0;if(!R.xr.isPresenting)go(on?(DESK[view]&&stay?view:'all'):'equity',true);
 }
 
 // ==== table of open trades ====
@@ -366,7 +367,7 @@ function pick(id){
 
 // ==== pointing: finger, mouse, controllers and hands all go through here ====
 const ray=new THREE.Raycaster();
-function hitRay(){ const L=[picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),...(desk?[]:cols)].filter(m=>m.visible); if(card&&!desk)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
+function hitRay(){ const L=[picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),bar.mesh,...(desk?[]:cols)].filter(m=>m.visible); if(card&&!desk)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
   if(h.object===card)return {p:h.point,d:h.distance}; if(h.object.userData.id)return {p:h.point,d:h.distance,f:()=>pick(h.object.userData.id)};
   const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f}; }
 
@@ -378,7 +379,7 @@ const press=v=>[...nav.children].forEach(b=>b.setAttribute('aria-pressed',b.data
 function go(v,jump){if(desk)return goDesk(v,jump);if(!VIEWS[v])v='equity';picker.on=false;picker.mesh.visible=false;view=v;ty=VIEWS[v][0];while(ty-yaw>180)ty-=360;while(ty-yaw<-180)ty+=360;tp=VIEWS[v][1];zoom=innerWidth<innerHeight&&VIEWS[v][2]||1;if(jump||calm){yaw=ty;pitch=tp;}press(v);size();}
 function goDesk(v,jump){ // all six, or one of them close up
   if(!S[v])v='all';view=v;zoom=1;picker.on=false;picker.mesh.visible=false;const p=v=='all'?{x:0,y:LOW+MH-.12,z:-3.5}:S[v].spot,d=Math.hypot(p.x,p.z-HOME);ty=Math.atan2(p.x,HOME-p.z)*180/Math.PI;tp=Math.atan2(p.y-EYE,d)*180/Math.PI;if(jump||calm){yaw=ty;pitch=tp;}press(v);size(); }
-const fitDesk=hf=>{const p=S.stats.spot,a=Math.abs(p.a)+p.wide/2/DR;return Math.max(0,DR*Math.sin(a)*1.04/Math.tan(rad(hf/2))+(DZ-DR*Math.cos(a))-HOME);}; // how far back to stand to see the whole row
+const fitDesk=hf=>{const a=.93,r=4.05;return Math.max(0,r*Math.sin(a)*1.04/Math.tan(rad(hf/2))+(r-FAR-r*Math.cos(a))-HOME);}; // how far back to stand: the whole row fits at Medium, larger sizes reach past the edges
 const deskFov=()=>{const p=S[view]&&S[view].spot;return p?2*Math.atan(p.wide*.54/Math.hypot(p.x,p.z-HOME)):0;};
 function size(){if(R.xr.isPresenting)return;const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;back=desk?(view=='all'?fitDesk(w<h?56:84):0):w<h&&view!='trades'?2.5:0;const hf=(desk&&view!='all'&&deskFov()||rad(w<h?56:84))/zoom;cam.fov=Math.min(96,2*Math.atan(Math.tan(hf/2)/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
 addEventListener('resize',size);
@@ -411,7 +412,7 @@ async function enter(mode=camOk?'immersive-ar':'immersive-vr'){
     await R.xr.setSession(s);showTabs(true);picker.on=false;picker.mesh.visible=false;world.visible=!(myRoom&&mode=='immersive-ar');
   }catch(e){note('The headset did not start: '+e.message);}
 }
-$('vr').onclick=()=>enter();$('lay').onclick=()=>setDesk(!desk);$('bg').onclick=()=>openPicker(ty);
+$('vr').onclick=()=>enter();$('big').onclick=()=>resize(1);$('small').onclick=()=>resize(-1);$('lay').onclick=()=>setDesk(!desk);$('bg').onclick=()=>openPicker(ty);
 if(navigator.xr){navigator.xr.isSessionSupported('immersive-vr').then(y=>$('vr').hidden=!y).catch(()=>0);navigator.xr.isSessionSupported('immersive-ar').then(y=>{camOk=y;setRoom(myRoom);}).catch(()=>0);}
 
 function frame(t,xf){
