@@ -174,13 +174,14 @@ function drawPicker(g,w,h,zone){
 }
 // ==== screens: bent round the viewer; each draws itself and lists the zones that can be tapped ====
 const ring=new THREE.Group();scene.add(ring); // all boards hang on it: in the headset it turns, the background and the table stay
+let desk=false; // the layout: boards all round you, or six monitors on a desk
 const queue=new Set(); // redrawn one a frame, so new data never makes the headset stutter
 class Screen{
   constructor(deg,wide,w,h,draw,o={}){ const r=o.r||4.3,len=rad(wide);
     this.w=w;this.h=h;this.draw=draw;this.zones=[];this.tex=canvasTex(w,h);this.tex.wrapS=THREE.RepeatWrapping;this.tex.repeat.x=-1;
     this.mesh=new THREE.Mesh(new THREE.CylinderGeometry(r,r,o.high||2.05,64,1,true,Math.PI-rad(deg)-len/2,len),new THREE.MeshBasicMaterial({map:this.tex,side:THREE.BackSide,transparent:true}));
     this.mesh.position.y=o.y||2.3;this.mesh.visible=false;this.mesh.userData.screen=this;(o.fixed?scene:ring).add(this.mesh); }
-  paint(){ const g=this.tex.image.getContext('2d');this.zones=[];g.clearRect(0,0,this.w,this.h);g.globalAlpha=1;g.setLineDash([]);this.draw(g,this.w,this.h,(x,y,w,h,f)=>this.zones.push({x,y,w,h,f}));this.tex.needsUpdate=true;this.mesh.visible=true; }
+  paint(){ const g=this.tex.image.getContext('2d');this.zones=[];g.clearRect(0,0,this.w,this.h);g.globalAlpha=1;g.setLineDash([]);this.draw(g,this.w,this.h,(x,y,w,h,f)=>this.zones.push({x,y,w,h,f}));this.tex.needsUpdate=true;this.mesh.visible=!this.deskOnly||desk; }
   at(uv){ const x=(1-uv.x)*this.w,y=(1-uv.y)*this.h;return this.zones.find(z=>x>=z.x&&x<=z.x+z.w&&y>=z.y&&y<=z.y+z.h); }
 }
 const btn=(g,zone,x,y,w,h,label,f,on=true)=>{rr(g,x,y,w,h,h/2,on?WARM:LINE);txt(g,label,x+w/2,y+h/2+h*.17,F(700,h*.48),on?DARK:INK,'center');zone(x-8,y-14,w+16,h+28,f);};
@@ -283,11 +284,18 @@ function drawRisk(g,w,h){
    ['Notices',notes.length?notes[0][3]:'None',notes.some(n=>n[1]>1)]]
   .forEach((k,i)=>{const y=136+i*146;rr(g,830,y,w-900,132,24,BOX);txt(g,k[0],864,y+48,F(500,38),SOFT);txt(g,k[1],864,y+102,F(700,46),k[2]?DOWN:INK,'left',w-970);});
 }
-const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,62,2048,896,drawStrategies),stats:new Screen(80,62,2048,896,drawStats),calendar:new Screen(150,62,2048,896,drawCalendar),risk:new Screen(-146,52,1720,896,drawRisk)};
+function drawTrades(g,w,h){
+  const P=live.pos,X=[80,380,650,1010,1250,1490,1730,1970];rr(g,0,0,w,h,56,PANEL);txt(g,'Open trades',80,98,F(700,60),INK);txt(g,P.length?P.length+' running, '+pl(M.open,2):'none right now',w-80,98,F(700,50),P.length?tone(M.open):SOFT,'right');
+  ['Market','Trade','Strategy','In at','Now','Stop','Target','Open for'].forEach((k,i)=>txt(g,k,X[i],172,F(600,36),SOFT));txt(g,'Profit',w-110,172,F(600,36),SOFT,'right');
+  P.slice(0,8).forEach((p,i)=>{const y=196+i*82,v=p[8]+p[9],q=x=>x?String(x):'none';rr(g,56,y,w-112,72,18,BOX);txt(g,p[1],X[0],y+50,F(700,42),INK);txt(g,p[2]+' '+p[3],X[1],y+50,F(600,40),INK);txt(g,p[11],X[2],y+50,F(500,40),INK,'left',340);
+    [q(p[4]),q(p[7]),q(p[5]),q(p[6]),span((M.now-utc(p[10]))/36e5)].forEach((k,n)=>txt(g,k,X[3+n],y+50,F(500,38),n==1?INK:SOFT));txt(g,pl(v,2),w-90,y+50,F(700,44),tone(v),'right');});
+  if(P.length>8)txt(g,'and '+(P.length-8)+' more',80,h-16,F(500,34),SOFT);
+}
+const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,62,2048,896,drawStrategies),stats:new Screen(80,62,2048,896,drawStats),calendar:new Screen(150,62,2048,896,drawCalendar),risk:new Screen(-146,52,1720,896,drawRisk),trades:new Screen(0,78,2560,896,drawTrades)};S.trades.deskOnly=true;
 const PLACES=[['equity','Equity',0],['stats','Statistics',80],['strategies','Strategies',-80],['calendar','Calendar',150],['risk','Risk',-146]];
 // over each screen, in the headset only: buttons that turn you to another screen
 // the last one opens the choice of background
-const tabs=PLACES.map(p=>{const s=new Screen(p[2],54,1920,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{if(desk){btn(g,zone,740,20,400,80,'Boards around me',()=>setDesk(false),false);btn(g,zone,1180,20,300,80,'Background',()=>openPicker(ringDeg),false);return;}PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Desk',()=>setDesk(true),false);btn(g,zone,1930,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 const picker=new Screen(0,52,1720,900,drawPicker,{r:3.5,high:1.75,y:2.2,fixed:true});picker.on=false;const paint0=picker.paint;picker.paint=function(){paint0.call(this);this.mesh.visible=this.on;};
 (async()=>{try{const x=await box(o=>o.get('photo'));if(x)await takePhoto(x);}catch(e){}queue.add(picker);setPlace(savedPlace);})();
@@ -298,18 +306,42 @@ let ringDeg=0, ringTo=0, held=false; // how far the boards are turned to the rig
 const nearest=deg=>ORDER.reduce((a,b)=>Math.abs(wrap(b[2]-deg))<Math.abs(wrap(a[2]-deg))?b:a);
 const beside=(p,n)=>ORDER[(ORDER.indexOf(p)+n+ORDER.length)%ORDER.length];
 const front=()=>{const a=pose?wrap((headYaw()-rig.rotation.y)*180/Math.PI):0;return Math.abs(a)<45?0:a;}; // where you are looking; about straight ahead = straight ahead
-function slideTo(id){ const p=PLACES.find(q=>q[0]==id);ringTo=ringDeg+wrap(front()-p[2]-ringDeg); }
+function slideTo(id){ if(desk)return; const p=PLACES.find(q=>q[0]==id);ringTo=ringDeg+wrap(front()-p[2]-ringDeg); }
+
+// ==== desk layout: two rows of three monitors on a curved desk, like a PC with several screens ====
+const DR=3.2, DZ=1, MH=.78, GAP=.035, deskG=new THREE.Group();deskG.visible=false;ring.add(deskG); // radius of the row of monitors, its centre behind you, monitor height
+const DESK={stats:[-1,1],equity:[0,1],calendar:[1,1],strategies:[-1,0],trades:[0,0],risk:[1,0]}, DORDER=Object.keys(DESK);
+function deskParts(){
+  const arc=k=>MH*S[k].w/S[k].h/DR, dark=new THREE.MeshBasicMaterial({color:lin('#08080a'),side:THREE.BackSide}),metal=new THREE.MeshStandardMaterial({color:lin('#2b2b2f'),roughness:.4,metalness:.3});
+  const shell=(r,h,a,len)=>new THREE.CylinderGeometry(r,r,h,48,1,true,Math.PI-a-len/2,len);
+  for(const k of DORDER){const [c,row]=DESK[k],len=arc(k),a=c*(arc('equity')/2+GAP/DR+len/2),y=.88+MH/2+row*(MH+GAP),b=new THREE.Mesh(shell(DR+.012,MH+.026,a,len+.026/DR),dark);
+    S[k].ringGeo=S[k].mesh.geometry;S[k].deskGeo=shell(DR,MH,a,len);S[k].spot={a,y,x:DR*Math.sin(a),z:DZ-DR*Math.cos(a),wide:MH*S[k].w/S[k].h};b.position.set(0,y,DZ);deskG.add(b);
+    if(!row){const r=DR+.07,x=r*Math.sin(a),z=DZ-r*Math.cos(a),post=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,1.5,20),metal),foot=new THREE.Mesh(new THREE.CylinderGeometry(.16,.17,.016,40),metal);post.position.set(x,1.5,z);foot.position.set(x,.768,z);deskG.add(post,foot);}}
+  const sh=new THREE.Shape(),A=.98,ro=DR+.3,ri=1.95;sh.absarc(0,0,ro,Math.PI/2-A,Math.PI/2+A,false);sh.absarc(0,0,ri,Math.PI/2+A,Math.PI/2-A,true);
+  const wood=woodT.clone();wood.wrapS=wood.wrapT=THREE.RepeatWrapping;wood.repeat.set(.7,.7);wood.rotation=Math.PI/2;wood.needsUpdate=true;
+  const top=new THREE.Mesh(new THREE.ExtrudeGeometry(sh,{depth:.04,bevelEnabled:true,bevelSize:.006,bevelThickness:.006,bevelSegments:2,curveSegments:64}),new THREE.MeshStandardMaterial({map:wood,roughness:.45}));top.rotation.x=-Math.PI/2;top.position.set(0,.714,DZ);deskG.add(top);
+  [-.8,-.27,.27,.8].forEach(a=>{const r=2.75,m=new THREE.Mesh(new THREE.BoxGeometry(.06,.71,.9),metal);m.position.set(r*Math.sin(a),.355,DZ-r*Math.cos(a));m.rotation.y=-a;deskG.add(m);});
+  const fl=new THREE.Shape();fl.absarc(0,0,ro+.25,Math.PI/2-A-.08,Math.PI/2+A+.08,false);fl.absarc(0,0,ri-.2,Math.PI/2+A+.08,Math.PI/2-A-.08,true);
+  const shade=new THREE.Mesh(new THREE.ShapeGeometry(fl,48),new THREE.MeshBasicMaterial({color:'#000000',transparent:true,opacity:.32,depthWrite:false}));shade.rotation.x=-Math.PI/2;shade.position.set(0,.007,DZ);deskG.add(shade);
+}
+function showTabs(on=R.xr.isPresenting){ tabs.forEach((s,i)=>{const w=on&&(!desk||i==0);if(w)s.paint();s.mesh.visible=w;}); }
+function setDesk(on){
+  if(!S.equity.deskGeo)deskParts();desk=on;try{localStorage.setItem('vrroom-layout',on?'desk':'ring');}catch(e){}
+  for(const k in S){const s=S[k];s.mesh.geometry=on?s.deskGeo:s.ringGeo;s.mesh.position.set(0,on?s.spot.y:2.3,on?DZ:0);if(s.deskOnly&&!on)s.mesh.visible=false;}
+  deskG.visible=on;tableG.visible=!on&&!!M;ringDeg=ringTo=0;ring.rotation.y=0;picker.on=false;picker.mesh.visible=false;picker.mesh.scale.setScalar(on?.5:1);picker.mesh.position.y=on?EYE+.1:2.2;
+  if(M)queue.add(S.trades);showTabs();$('lay').textContent=on?'Boards around me':'Desk with 6 screens';$('all').hidden=!on;if(!R.xr.isPresenting)go(on?'all':'equity',true);
+}
 
 // ==== table of open trades ====
 let cols=[],card=null,chosen='';
-{ let q=7;const rnd=()=>(q=(q*16807)%2147483647)/2147483647,put=(m,y)=>{m.position.set(0,y,-1.75);tableG.add(m);return m;};
-  const wood=paint(1024,1024,(g,w)=>{g.fillStyle='#4a2f20';g.fillRect(0,0,w,w);for(let b=0;b<8;b++){g.fillStyle=['#52341f','#432a1b','#4d3122'][b%3];g.fillRect(b*128,0,127,w);} // walnut planks with grain
+var woodT;{ let q=7;const rnd=()=>(q=(q*16807)%2147483647)/2147483647,put=(m,y)=>{m.position.set(0,y,-1.75);tableG.add(m);return m;};
+  const wood=woodT=paint(1024,1024,(g,w)=>{g.fillStyle='#4a2f20';g.fillRect(0,0,w,w);for(let b=0;b<8;b++){g.fillStyle=['#52341f','#432a1b','#4d3122'][b%3];g.fillRect(b*128,0,127,w);} // walnut planks with grain
     for(let i=0;i<900;i++){const x=rnd()*w,a=rnd()*5;g.strokeStyle=rnd()<.6?'rgba(28,15,8,'+(.1+rnd()*.25)+')':'rgba(150,100,62,'+(.05+rnd()*.13)+')';g.lineWidth=.6+rnd()*2;g.beginPath();g.moveTo(x,0);g.bezierCurveTo(x+a*3,w*.3,x-a*3,w*.7,x+a,w);g.stroke();}});
   const top=new THREE.MeshStandardMaterial({map:wood,roughness:.45}),edge=new THREE.MeshStandardMaterial({color:lin('#3a2417'),roughness:.5}),metal=new THREE.MeshStandardMaterial({color:lin('#2b2b2f'),roughness:.4,metalness:.3});
   put(new THREE.Mesh(new THREE.CylinderGeometry(.92,.9,.045,96),[edge,top,edge]),.8);put(new THREE.Mesh(new THREE.CylinderGeometry(.05,.05,.76,32),metal),.4);put(new THREE.Mesh(new THREE.CylinderGeometry(.34,.36,.025,64),metal),.0125);
   const sh=put(new THREE.Mesh(new THREE.PlaneGeometry(2.7,2.7),new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,map:paint(256,256,(g,w)=>{const r=g.createRadialGradient(128,128,20,128,128,128);r.addColorStop(0,'rgba(0,0,0,.6)');r.addColorStop(.6,'rgba(0,0,0,.35)');r.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=r;g.fillRect(0,0,w,w);})})),.006);sh.rotation.x=-Math.PI/2;tableG.visible=false; }const items=new THREE.Group();tableG.add(items);
 function buildTable(){
-  items.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose();}});items.clear();cols=[];card=null;tableG.visible=true;
+  items.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose();}});items.clear();cols=[];card=null;tableG.visible=!desk;
   const P=live.pos.slice(0,18),per=P.length>12?6:P.length>7?Math.ceil(P.length/2):7,rows=Math.ceil(P.length/per),max=Math.max(1,...P.map(p=>Math.abs(p[8]+p[9])));
   const label=(w,h,x,y,z,tex,tilt)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({transparent:true,map:tex}));m.position.set(x,y,z);m.rotation.x=tilt;items.add(m);return m;};
   if(!P.length){label(.9,.16,0,.87,-1.7,paint(1080,192,(g,w,h)=>txt(g,'No open trades',w/2,126,F(700,100),INK,'center')),-.95);return;}
@@ -328,34 +360,37 @@ function pick(id){
 
 // ==== pointing: finger, mouse, controllers and hands all go through here ====
 const ray=new THREE.Raycaster();
-function hitRay(){ const L=[picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),...cols].filter(m=>m.visible); if(card)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
+function hitRay(){ const L=[picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),...(desk?[]:cols)].filter(m=>m.visible); if(card&&!desk)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
   if(h.object===card)return {p:h.point,d:h.distance}; if(h.object.userData.id)return {p:h.point,d:h.distance,f:()=>pick(h.object.userData.id)};
   const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f}; }
 
 // ==== flat view: phone, laptop, headset browser window ====
-const VIEWS={equity:[0,3],strategies:[-80,6,1.25],stats:[80,6,1.25],calendar:[150,6,1.25],risk:[-146,6,1.4],trades:[0,-15,.9]};
+const HOME=.3,VIEWS={equity:[0,3],strategies:[-80,6,1.25],stats:[80,6,1.25],calendar:[150,6,1.25],risk:[-146,6,1.4],trades:[0,-15,.9]};
 let yaw=0,pitch=0,ty=0,tp=0,zoom=1,back=0,view='equity';const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
-const nav=$('nav');[...PLACES.map(p=>[p[0],p[1]]),['trades','Trades']].forEach(p=>{const b=document.createElement('button');b.textContent=p[1];b.dataset.v=p[0];b.onclick=()=>{if(p[0]=='strategies'&&open){open='';queue.add(S.strategies);}if(p[0]=='calendar'&&cal.mode=='day'){cal.mode='month';queue.add(S.calendar);}go(p[0]);};nav.append(b);});
+const nav=$('nav');[['all','All screens'],...PLACES.map(p=>[p[0],p[1]]),['trades','Trades']].forEach(p=>{const b=document.createElement('button');if(p[0]=='all'){b.id='all';b.hidden=true;}b.textContent=p[1];b.dataset.v=p[0];b.onclick=()=>{if(p[0]=='strategies'&&open){open='';queue.add(S.strategies);}if(p[0]=='calendar'&&cal.mode=='day'){cal.mode='month';queue.add(S.calendar);}go(p[0]);};nav.append(b);});
 const press=v=>[...nav.children].forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==v));
-function go(v,jump){if(!VIEWS[v])v='equity';picker.on=false;picker.mesh.visible=false;view=v;ty=VIEWS[v][0];while(ty-yaw>180)ty-=360;while(ty-yaw<-180)ty+=360;tp=VIEWS[v][1];zoom=innerWidth<innerHeight&&VIEWS[v][2]||1;if(jump||calm){yaw=ty;pitch=tp;}press(v);size();}
-function size(){if(R.xr.isPresenting)return;const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;back=w<h&&view!='trades'?2.5:0;const hf=rad(w<h?56:84)/zoom;cam.fov=Math.min(96,2*Math.atan(Math.tan(hf/2)/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
+function go(v,jump){if(desk)return goDesk(v,jump);if(!VIEWS[v])v='equity';picker.on=false;picker.mesh.visible=false;view=v;ty=VIEWS[v][0];while(ty-yaw>180)ty-=360;while(ty-yaw<-180)ty+=360;tp=VIEWS[v][1];zoom=innerWidth<innerHeight&&VIEWS[v][2]||1;if(jump||calm){yaw=ty;pitch=tp;}press(v);size();}
+function goDesk(v,jump){ // all six, or one of them close up
+  if(!S[v])v='all';view=v;zoom=1;picker.on=false;picker.mesh.visible=false;const p=v=='all'?{x:0,y:EYE,z:-2}:S[v].spot,d=Math.hypot(p.x,p.z-HOME);ty=Math.atan2(p.x,HOME-p.z)*180/Math.PI;tp=Math.atan2(p.y-EYE,d)*180/Math.PI-(v=='all'?1:0);if(jump||calm){yaw=ty;pitch=tp;}press(v);size(); }
+const deskFov=()=>{const p=S[view]&&S[view].spot;return p?2*Math.atan(p.wide*.54/Math.hypot(p.x,p.z-HOME)):0;};
+function size(){if(R.xr.isPresenting)return;const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;back=desk?(view=='all'?(w<h?3.6:1.75):0):w<h&&view!='trades'?2.5:0;const hf=(desk&&view!='all'&&deskFov()||rad(w<h?56:84))/zoom;cam.fov=Math.min(96,2*Math.atan(Math.tan(hf/2)/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
 addEventListener('resize',size);
 const ps=new Map();let moved=0,pinch=0,flick=null;const aim=e=>{ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam);return M?hitRay():null;};
 cv.addEventListener('pointerdown',e=>{try{cv.setPointerCapture(e.pointerId);}catch(x){}ps.set(e.pointerId,[e.clientX,e.clientY]);if(ps.size==1){moved=0;flick={x:e.clientX,y:e.clientY,t:performance.now(),yaw:ty};}else flick=null;pinch=0;});
 cv.addEventListener('pointermove',e=>{const p=ps.get(e.pointerId);if(!p){const h=aim(e);cv.style.cursor=h&&h.f?'pointer':'';return;}const dx=e.clientX-p[0],dy=e.clientY-p[1];ps.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.abs(dx)+Math.abs(dy);
   if(ps.size==2){const[a,b]=[...ps.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch){zoom=Math.max(.8,Math.min(4,zoom*d/pinch));size();}pinch=d;return;}
   if(moved>6){const k=cam.fov/innerHeight;ty-=dx*k;tp=Math.max(-60,Math.min(60,tp+dy*k));yaw=ty;pitch=tp;press('');}});
-const lift=e=>{if(!ps.delete(e.pointerId))return;const f=flick,dx=f?e.clientX-f.x:0;if(M&&f&&e.type=='pointerup'&&performance.now()-f.t<500&&Math.abs(dx)>50&&Math.abs(dx)>1.5*Math.abs(e.clientY-f.y)){flick=null;go(beside(nearest(f.yaw),dx<0?1:-1)[0]);return;}if(e.type=='pointerup'&&moved<=6){const h=aim(e);if(h&&h.f)h.f();}};cv.addEventListener('pointerup',lift);cv.addEventListener('pointercancel',lift);
+const lift=e=>{if(!ps.delete(e.pointerId))return;const f=flick,dx=f?e.clientX-f.x:0;if(M&&f&&e.type=='pointerup'&&performance.now()-f.t<500&&Math.abs(dx)>50&&Math.abs(dx)>1.5*Math.abs(e.clientY-f.y)){flick=null;if(desk){const i=DORDER.indexOf(view);go(DORDER[i<0?(dx<0?0:5):(i+(dx<0?1:5))%6]);}else go(beside(nearest(f.yaw),dx<0?1:-1)[0]);return;}if(e.type=='pointerup'&&moved<=6){const h=aim(e);if(h&&h.f)h.f();}};cv.addEventListener('pointerup',lift);cv.addEventListener('pointercancel',lift);
 cv.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.8,Math.min(4,zoom*(e.deltaY<0?1.08:.93)));size();},{passive:false});
 cv.addEventListener('keydown',e=>{const k={ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,6],ArrowDown:[0,-6]}[e.key];if(k){e.preventDefault();ty+=k[0];tp=Math.max(-60,Math.min(60,tp+k[1]));press('');}});
 
 // ==== headset ====
-const HOME=.3; let pose=null,placed=false,latch=false,aDown=false;
+let pose=null,placed=false,latch=false,aDown=false;
 const hands=[0,1].map(i=>{const c=R.xr.getController(i),l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:lin(WARM),transparent:true,opacity:.7})),dot=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:'#ffffff'}));
   dot.visible=false;c.add(l);rig.add(c);scene.add(dot);const me={c,l,dot,grab:null};
   c.addEventListener('selectstart',()=>{if(!held)me.grab={a:aimDeg(c),ring:ringDeg,drag:false,by:0};});
   c.addEventListener('select',()=>{if(me.grab&&me.grab.drag)return;const h=point(c);if(h&&h.f)h.f();}); // a drag is not a click
-  c.addEventListener('selectend',()=>{const g=me.grab;me.grab=null;if(!g||!g.drag)return;held=false;const was=nearest(front()-g.ring),now=nearest(front()-ringDeg);slideTo((now==was&&Math.abs(g.by)>8?beside(was,g.by<0?1:-1):now)[0]);});
+  c.addEventListener('selectend',()=>{const g=me.grab;me.grab=null;if(!g||!g.drag)return;held=false;if(desk){ringTo=ringDeg;return;}const was=nearest(front()-g.ring),now=nearest(front()-ringDeg);slideTo((now==was&&Math.abs(g.by)>8?beside(was,g.by<0?1:-1):now)[0]);});
   return me;});
 function aimDeg(c){ // where the pointer meets the wall of boards, in degrees to the right
   c.updateWorldMatrix(true,false);const o=new THREE.Vector3().setFromMatrixPosition(c.matrixWorld),d=new THREE.Vector3(0,0,-1).transformDirection(c.matrixWorld),a=d.x*d.x+d.z*d.z,b=o.x*d.x+o.z*d.z,k=(-b+Math.sqrt(Math.max(0,b*b-a*(o.x*o.x+o.z*o.z-18.5))))/Math.max(a,1e-3);return Math.atan2(o.x+d.x*k,-(o.z+d.z*k))*180/Math.PI; }
@@ -365,19 +400,18 @@ function turnTo(deg){ // stand in the middle, facing that screen
   if(!pose)return;const a=headYaw()-rad(deg),p=pose.position;rig.rotation.y=a;rig.position.set(-(p.x*Math.cos(a)+p.z*Math.sin(a)),0,HOME-(-p.x*Math.sin(a)+p.z*Math.cos(a)));rig.updateMatrixWorld(true);}
 async function enter(mode=camOk?'immersive-ar':'immersive-vr'){
   try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking']});placed=false;
-    tabs.forEach(t=>t.mesh.visible=true);
-    s.addEventListener('end',()=>{world.visible=true;tabs.forEach(t=>t.mesh.visible=false);picker.on=false;picker.mesh.visible=false;hands.forEach(h=>h.dot.visible=false);pose=null;held=false;hands.forEach(h=>h.grab=null);ringDeg=ringTo=0;ring.rotation.y=0;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
-    await R.xr.setSession(s);picker.on=false;picker.mesh.visible=false;world.visible=!(myRoom&&mode=='immersive-ar');
+    s.addEventListener('end',()=>{world.visible=true;showTabs(false);picker.on=false;picker.mesh.visible=false;hands.forEach(h=>h.dot.visible=false);pose=null;held=false;hands.forEach(h=>h.grab=null);ringDeg=ringTo=0;ring.rotation.y=0;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
+    await R.xr.setSession(s);showTabs(true);picker.on=false;picker.mesh.visible=false;world.visible=!(myRoom&&mode=='immersive-ar');
   }catch(e){note('The headset did not start: '+e.message);}
 }
-$('vr').onclick=()=>enter();$('bg').onclick=()=>openPicker(ty);
+$('vr').onclick=()=>enter();$('lay').onclick=()=>setDesk(!desk);$('bg').onclick=()=>openPicker(ty);
 if(navigator.xr){navigator.xr.isSessionSupported('immersive-vr').then(y=>$('vr').hidden=!y).catch(()=>0);navigator.xr.isSessionSupported('immersive-ar').then(y=>{camOk=y;setRoom(myRoom);}).catch(()=>0);}
 
 function frame(t,xf){
   for(const s of queue){queue.delete(s);if(M||s==picker)s.paint();break;}
   if(R.xr.isPresenting&&xf){const vp=xf.getViewerPose(R.xr.getReferenceSpace());if(vp){pose=vp.transform;if(!placed){placed=true;turnTo(0);}
       let ax=0;for(const s of R.xr.getSession().inputSources)if(s.gamepad&&s.gamepad.axes.length>3&&Math.abs(s.gamepad.axes[2])>Math.abs(ax))ax=s.gamepad.axes[2];
-      if(Math.abs(ax)>.7){if(!latch){latch=true;slideTo(beside(nearest(front()-ringTo),Math.sign(ax))[0]);}}else if(Math.abs(ax)<.3)latch=false;
+      if(Math.abs(ax)>.7){if(!latch){latch=true;if(desk)ringTo-=Math.sign(ax)*40;else slideTo(beside(nearest(front()-ringTo),Math.sign(ax))[0]);}}else if(Math.abs(ax)<.3)latch=false;
       const a=[...R.xr.getSession().inputSources].some(s=>s.gamepad&&s.gamepad.buttons[4]&&s.gamepad.buttons[4].pressed);if(a&&!aDown&&camOk)setRoom(!myRoom);aDown=a;} // A or X: same switch
     for(const h of hands)if(h.grab){const g=h.grab,by=wrap(aimDeg(h.c)-g.a);if(!g.drag&&Math.abs(by)>5&&!held)g.drag=held=true;if(g.drag){g.by=by;ringDeg=ringTo=g.ring+by*1.4;}}
     if(!held)ringDeg+=(ringTo-ringDeg)*(calm?1:.14);ring.rotation.y=-rad(ringDeg);
@@ -397,7 +431,7 @@ async function start(code,keep){
   $('open').disabled=true;$('open').textContent='Opening';$('msg').textContent='';
   try{const k=CONFIG.demo?1:await makeKeys(c);await load(k);keys=k;if(keep&&!CONFIG.demo)store(c);const d=M.last;cal={mode:'month',y:+d.slice(0,4),m:d.slice(5,7)-1,d};
     try{await Promise.race([Promise.all([500,600,700].map(w=>document.fonts.load(F(w,40)))),new Promise(r=>setTimeout(r,2500))]);}catch(e){}
-    $('gate').hidden=true;$('nav').hidden=$('xr').hidden=false;show();go('equity',true);clearInterval(timer);if(!CONFIG.demo)timer=setInterval(refresh,5*6e4);
+    $('gate').hidden=true;$('nav').hidden=$('xr').hidden=false;show();let dk=false;try{dk=localStorage.getItem('vrroom-layout')=='desk';}catch(e){}if(dk)setDesk(true);else go('equity',true);clearInterval(timer);if(!CONFIG.demo)timer=setInterval(refresh,5*6e4);
   }catch(e){if(e.message=='code')store(null);$('msg').textContent=e.message=='code'?'That code did not match. Check it and try again.':e.message=='busy'?'GitHub asked to wait. Try again in a few minutes.':'Could not load the data. Check the connection and try again.';}
   $('open').disabled=false;$('open').textContent='Open';
 }
