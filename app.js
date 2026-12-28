@@ -1,0 +1,331 @@
+'use strict';
+{
+const $ = id => document.getElementById(id);
+const UP='#5fe3a1', DOWN='#ff8a7a', INK='#ffffff', SOFT='#cfc2de', WARM='#ffd9a8', DARK='#2b1c3d', PANEL='#20142f', BOX='#332346', LINE='#4a3860';
+const F = (w,s) => w+' '+s+'px "Inter Tight",system-ui,sans-serif';
+const rad = d => d*Math.PI/180, sum = a => a.reduce((x,y)=>x+y,0);
+const MON = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+// ==== numbers as text ====
+const usd = (v,d=0) => { const r=Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}); return (v<0&&/[1-9]/.test(r)?'-$':'$')+r; };
+const pl = (v,d=0) => { const s=usd(v,d); return s[0]=='-'||!/[1-9]/.test(s)?s:'+'+s; };
+const pct = (v,d=2) => { const s=Math.abs(v).toFixed(d); return (/[1-9]/.test(s)?(v<0?'-':'+'):'')+s+'%'; };
+const tone = v => v<0?DOWN:v>0?UP:INK;
+const num = (v,d=2) => v==null||!isFinite(v)?'–':v.toFixed(d);
+const span = h => h<1?Math.round(h*60)+' min':h<48?h.toFixed(1)+' h':(h/24).toFixed(1)+' days';
+const clock = ms => new Date(ms).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+
+// ==== private data: fetched as encrypted text, opened with the code ====
+let keys=null, live=null, hist=null, M=null, timer=0;
+const b64 = s => Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function makeKeys(code){
+  const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(code),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:b64(CONFIG.salt),iterations:CONFIG.iter},base,512);
+  return {aes:await crypto.subtle.importKey('raw',bits.slice(0,32),'AES-CBC',false,['decrypt']),
+          mac:await crypto.subtle.importKey('raw',bits.slice(32),{name:'HMAC',hash:'SHA-256'},false,['verify'])};
+}
+async function unlock(name,text,k){
+  const all=b64(text.trim()), body=all.slice(0,-32), pre=new TextEncoder().encode(name+':'), msg=new Uint8Array(pre.length+body.length);
+  msg.set(pre); msg.set(body,pre.length);
+  if(!await crypto.subtle.verify('HMAC',k.mac,all.slice(-32),msg)) throw new Error('code');
+  const z=await crypto.subtle.decrypt({name:'AES-CBC',iv:body.slice(0,16)},k.aes,body.slice(16));
+  return JSON.parse(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+}
+async function load(k){
+  const r=await fetch('https://api.github.com/gists/'+CONFIG.gist,{cache:'no-store'});
+  if(!r.ok) throw new Error(r.status==403||r.status==429?'busy':'net');
+  const f=(await r.json()).files;
+  const a=await unlock('live',f['live.txt'].content,k), b=await unlock('hist',f['hist.txt'].content,k);
+  live=a; hist=b; M=model(a,b);
+}
+
+// ==== all the figures, worked out from the deals and the hourly equity checks ====
+const utc = s => Date.UTC(+s.slice(0,4),s.slice(5,7)-1,+s.slice(8,10),+s.slice(11,13),+s.slice(14,16),+s.slice(17,19));
+// The broker's day ends at 17:00 New York, summer and winter: New York time + 7 h gives its date
+const nyf = new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hourCycle:'h23',year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'});
+const dayOf = ms => { const p={}; nyf.formatToParts(ms).forEach(x=>p[x.type]=+x.value); return new Date(Date.UTC(p.year,p.month-1,p.day,p.hour+7,p.minute)).toISOString().slice(0,10); };
+const nextDay = (d,n=1) => new Date(Date.parse(d)+n*864e5).toISOString().slice(0,10);
+const wday = d => (new Date(d+'T00:00:00Z').getUTCDay()+6)%7; // Monday = 0
+
+function tradeStats(t){ // t: closed trades, oldest first
+  const w=t.filter(x=>x.net>0), l=t.filter(x=>x.net<0), gw=sum(w.map(x=>x.net)), gl=-sum(l.map(x=>x.net)), net=gw-gl, n=t.length;
+  let ws=0,ls=0,a=0,b=0,top=0,run=0,dip=0; const eq=[0];
+  t.forEach(x=>{ if(x.net>0){a++;b=0;}else if(x.net<0){b++;a=0;} ws=Math.max(ws,a); ls=Math.max(ls,b); run+=x.net; eq.push(run); top=Math.max(top,run); dip=Math.max(dip,top-run); });
+  const mean=n?net/n:null, sd=n>1?Math.sqrt(sum(t.map(x=>(x.net-mean)**2))/(n-1)):null, R=t.filter(x=>x.r).map(x=>x.net/x.r), side=s=>{const q=t.filter(x=>x.side==s);return q.length?q.filter(x=>x.net>0).length+' of '+q.length:'–';};
+  return {n,net,gw,gl,eq,dip,ws,ls,win:n?w.length/n*100:null,pf:gl?gw/gl:null,exp:mean,avgW:w.length?gw/w.length:null,avgL:l.length?-gl/l.length:null,
+    pay:w.length&&l.length?(gw/w.length)/(gl/l.length):null,best:n?Math.max(...t.map(x=>x.net)):null,worst:n?Math.min(...t.map(x=>x.net)):null,
+    hold:n?sum(t.map(x=>x.out-x.in))/n/36e5:null,sqn:sd?mean/sd*Math.sqrt(n):null,r:R.length?sum(R)/R.length:null,rn:R.length,
+    buys:side('Buy'),sells:side('Sell'),fees:sum(t.map(x=>x.fee)),swap:sum(t.map(x=>x.swap))};
+}
+function ratios(r){ // daily returns -> yearly figures, 252 trading days, no interest rate taken off
+  if(r.length<5) return {}; const m=sum(r)/r.length, sd=Math.sqrt(sum(r.map(x=>(x-m)**2))/(r.length-1)), dn=Math.sqrt(sum(r.map(x=>Math.min(x,0)**2))/r.length), y=Math.sqrt(252);
+  return {sharpe:sd?m/sd*y:null,sortino:dn?m/dn*y:null,vol:sd*y*100};
+}
+function model(L,H){
+  const now=Date.parse(L.at), bal=L.hb.balance, eq=L.hb.equity, flows=[], by=new Map();
+  for(const d of H.deals){ const t=utc(d[0]), cash=d[7]+d[8]+d[9];
+    if(d[3]=='balance'){flows.push({t,v:cash});continue;}
+    if(d[3]!='buy'&&d[3]!='sell') continue;
+    let p=by.get(d[1]); if(!p) by.set(d[1],p={id:d[1],sym:d[2],strat:d[10],side:d[3]=='buy'?'Buy':'Sell',in:t,out:0,li:0,lo:0,net:0,fee:0,swap:0,r:0});
+    p.net+=cash; p.fee+=d[8]; p.swap+=d[9];
+    if(d[4]=='in'){p.li+=d[5]; const m=/\br=([\d.]+)/.exec(d[11]||''); if(m) p.r+=+m[1];}
+    else {p.lo+=d[5]; p.out=t; if(!p.li) p.side=d[3]=='buy'?'Sell':'Buy';} }
+  const trades=[...by.values()].filter(p=>p.out&&p.lo>=p.li-1e-6).sort((a,b)=>a.out-b.out); trades.forEach(t=>t.day=dayOf(t.out));
+  const base=sum(flows.filter(f=>f.v>0).map(f=>f.v)), cashIn=sum(flows.map(f=>f.v)), t0=flows.length?flows[0].t:trades[0].in;
+  // balance after every deal; equity: balance until the first hourly check, then the checks, then now
+  let b=0; const balance=[]; for(const d of H.deals){ b+=d[7]+d[8]+d[9]; balance.push([utc(d[0]),b]); } balance.push([now,bal]);
+  const checks=H.eqc.map(c=>[Date.parse(c[0]),c[1]]), c0=checks.length?checks[0][0]:now;
+  const equity=[...balance.filter(x=>x[0]<c0),...checks.filter(c=>c[0]<now),[now,eq]];
+  const close={}; equity.forEach(x=>close[dayOf(x[0])]=x[1]);
+  const days=[]; let prev=flows.length?flows[0].v:base, d=dayOf(t0); const last=dayOf(now);
+  for(;d<=last;d=nextDay(d)){ if(wday(d)>4) continue; const e=close[d]??prev, fl=sum(flows.slice(1).filter(f=>dayOf(f.t)==d).map(f=>f.v)); days.push({d,e,p:e-fl-prev,r:prev?(e-fl)/prev-1:0}); prev=e; }
+  const R=days.slice(1).map(x=>x.r), s=tradeStats(trades), q=ratios(R);
+  let top=-1e18,tt=t0,under=0; equity.forEach(x=>{ if(x[1]>=top){top=x[1];tt=x[0];} under=Math.max(under,(x[0]-tt)/864e5); });
+  const peak=Math.max(L.risk.peak,top), dd=Math.max(0,(1-eq/peak)*100), mdd=Math.max(L.risk.maxDdEq,dd), life=(now-t0)/864e5, eqp=eq-cashIn;
+  let bt=0,bd=0; balance.forEach(x=>{bt=Math.max(bt,x[1]);bd=Math.max(bd,bt?(1-x[1]/bt)*100:0);});
+  const year=life>=90?(Math.pow(1+eqp/base,365/life)-1)*100:null;
+  const cal={}; trades.forEach(t=>{const c=cal[t.day]||(cal[t.day]={v:0,n:0,t:[]});c.v+=t.net;c.n++;c.t.push(t);});
+  const since=k=>sum(trades.filter(t=>t.day>=k).map(t=>t.net)), dv=days.slice(1);
+  const names=H.strats.map(x=>x.split('|')); trades.concat(L.pos.map(p=>({strat:p[11]}))).forEach(t=>{if(!names.some(n=>n[0]==t.strat)) names.push([t.strat||'Other','']);});
+  const strats=names.map(([name,sy])=>{ const t=trades.filter(x=>(x.strat||'Other')==name), o=L.pos.filter(p=>(p[11]||'Other')==name), z=tradeStats(t), day={}; t.forEach(x=>day[x.day]=(day[x.day]||0)+x.net);
+    return {name,sy,...z,...(z.n>4?ratios(dv.map(x=>(day[x.d]||0)/base)):{}),open:sum(o.map(p=>p[8]+p[9])),on:o.length}; }).sort((a,b)=>(b.net+b.open)-(a.net+a.open)||b.n-a.n);
+  return {now,bal,eq,base,balp:bal-cashIn,eqp,open:eq-bal,trades,balance,equity,days,cal,strats,s,q,dd,mdd,bd,peak,under,below:(now-tt)/864e5,life,year,last,t0,
+    today:since(last),week:since(nextDay(last,-wday(last))),month:since(last.slice(0,7)+'-01'),yr:since(last.slice(0,4)+'-01-01'),
+    best:dv.length?Math.max(...dv.map(x=>x.p)):0,worst:dv.length?Math.min(...dv.map(x=>x.p)):0,up:dv.length?dv.filter(x=>x.p>0).length/dv.length*100:0};
+}
+
+// ==== scene ====
+const cv=$('c'); let R; try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});}catch(e){$('msg').textContent='This device could not start the 3D view.';throw e;}
+R.setPixelRatio(Math.min(devicePixelRatio,2)); R.outputEncoding=THREE.sRGBEncoding; R.setClearColor(0,0); R.xr.enabled=true; R.xr.setReferenceSpaceType('local-floor');
+const scene=new THREE.Scene(), rig=new THREE.Group(), cam=new THREE.PerspectiveCamera(60,1,.05,300), world=new THREE.Group(), tableG=new THREE.Group(); rig.add(cam); scene.add(rig,world,tableG); cam.rotation.order='YXZ';
+const lin=c=>new THREE.Color(c).convertSRGBToLinear();
+function canvasTex(w,h){const k=document.createElement('canvas');k.width=w;k.height=h;const t=new THREE.CanvasTexture(k);t.encoding=THREE.sRGBEncoding;t.anisotropy=R.capabilities.getMaxAnisotropy();return t;}
+function paint(w,h,draw){const t=canvasTex(w,h);draw(t.image.getContext('2d'),w,h);return t;}
+function rr(g,x,y,w,h,r,c){g.fillStyle=c;g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.fill();}
+function txt(g,s,x,y,f,c,al,max){g.font=f;g.fillStyle=c;g.textAlign=al||'left';s=String(s);if(max)while(s.length>2&&g.measureText(s).width>max)s=s.replace(/.…?$/,'').trimEnd()+'…';g.fillText(s,x,y);}
+
+{ // dusk, city, terrace
+  let seed=11; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647, add=m=>(world.add(m),m);
+  const sky=paint(16,1024,(g,w,h)=>{const a=g.createLinearGradient(0,0,0,h);[[0,'#1c1536'],[.28,'#3b2659'],[.42,'#8a3f6d'],[.485,'#e8785c'],[.505,'#ffc07a'],[.53,'#4a2c4f'],[1,'#1a1028']].forEach(s=>a.addColorStop(s[0],s[1]));g.fillStyle=a;g.fillRect(0,0,w,h);});
+  add(new THREE.Mesh(new THREE.SphereGeometry(200,32,48),new THREE.MeshBasicMaterial({map:sky,side:THREE.BackSide})));
+  const pts=[];for(let i=0;i<500;i++){const a=rnd()*6.283,e=.35+rnd()*1.1;pts.push(190*Math.cos(e)*Math.sin(a),190*Math.sin(e),190*Math.cos(e)*Math.cos(a));}
+  const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.Float32BufferAttribute(pts,3));add(new THREE.Points(sg,new THREE.PointsMaterial({color:'#fff2e0',size:1.6,sizeAttenuation:false,transparent:true,opacity:.8})));
+  const o=new THREE.Object3D(); // 4 draw calls for the whole city: the headset has to draw it twice, 72 times a second
+  for(let k=0;k<4;k++){const map=paint(64,256,g=>{g.fillStyle='#2a1b3c';g.fillRect(0,0,64,256);for(let y=6;y<250;y+=10)for(let x=6;x<58;x+=9)if(rnd()<.38){g.fillStyle=rnd()<.8?'#ffcf8f':'#ffe9cc';g.globalAlpha=.45+rnd()*.55;g.fillRect(x,y,5,5);g.globalAlpha=1;}});
+    const im=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial({map}),38);im.frustumCulled=false;
+    for(let i=0;i<38;i++){const a=rnd()*6.283,d=55+rnd()*75,h=14+Math.pow(rnd(),2.5)*46,w=5+rnd()*7;o.position.set(Math.sin(a)*d,h/2-22,Math.cos(a)*d);o.rotation.set(0,rnd()*3,0);o.scale.set(w,h,w);o.updateMatrix();im.setMatrixAt(i,o.matrix);}add(im);}
+  const gr=add(new THREE.Mesh(new THREE.CircleGeometry(195,48),new THREE.MeshBasicMaterial({color:lin('#24172f')})));gr.rotation.x=-Math.PI/2;gr.position.y=-22;
+  const deck=paint(1024,1024,(g,w)=>{g.fillStyle='#4a3350';g.fillRect(0,0,w,w);for(let y=0;y<w;y+=32){g.fillStyle=rnd()<.5?'#523959':'#432d49';g.fillRect(0,y,w,30);}const q=g.createRadialGradient(512,512,60,512,512,512);q.addColorStop(0,'rgba(255,190,130,.22)');q.addColorStop(1,'rgba(20,10,30,.45)');g.fillStyle=q;g.fillRect(0,0,w,w);});
+  const fl=add(new THREE.Mesh(new THREE.CircleGeometry(5.6,72),new THREE.MeshBasicMaterial({map:deck})));fl.rotation.x=-Math.PI/2;
+  [[.035,.03,WARM],[.025,.95,'#7a5a80']].forEach(q=>{const m=add(new THREE.Mesh(new THREE.TorusGeometry(5.55,q[0],8,96),new THREE.MeshBasicMaterial({color:lin(q[2])})));m.rotation.x=Math.PI/2;m.position.y=q[1];});
+  const gl=add(new THREE.Mesh(new THREE.CylinderGeometry(5.55,5.55,.92,64,1,true),new THREE.MeshBasicMaterial({color:lin('#c9a6d8'),transparent:true,opacity:.1,side:THREE.DoubleSide,depthWrite:false})));gl.position.y=.48;
+  scene.add(new THREE.HemisphereLight('#ffd9c0','#4a2c5a',1));const l=new THREE.DirectionalLight('#ffcf9a',.8);l.position.set(2,5,2);scene.add(l);
+}
+
+// ==== screens: bent round the viewer; each draws itself and lists the zones that can be tapped ====
+const queue=new Set(); // redrawn one a frame, so new data never makes the headset stutter
+class Screen{
+  constructor(deg,wide,w,h,draw,o={}){ const r=o.r||4.3,len=rad(wide);
+    this.w=w;this.h=h;this.draw=draw;this.zones=[];this.tex=canvasTex(w,h);this.tex.wrapS=THREE.RepeatWrapping;this.tex.repeat.x=-1;
+    this.mesh=new THREE.Mesh(new THREE.CylinderGeometry(r,r,o.high||2.05,64,1,true,Math.PI-rad(deg)-len/2,len),new THREE.MeshBasicMaterial({map:this.tex,side:THREE.BackSide,transparent:true}));
+    this.mesh.position.y=o.y||2.3;this.mesh.visible=false;this.mesh.userData.screen=this;scene.add(this.mesh); }
+  paint(){ const g=this.tex.image.getContext('2d');this.zones=[];g.clearRect(0,0,this.w,this.h);g.globalAlpha=1;g.setLineDash([]);this.draw(g,this.w,this.h,(x,y,w,h,f)=>this.zones.push({x,y,w,h,f}));this.tex.needsUpdate=true;this.mesh.visible=true; }
+  at(uv){ const x=(1-uv.x)*this.w,y=(1-uv.y)*this.h;return this.zones.find(z=>x>=z.x&&x<=z.x+z.w&&y>=z.y&&y<=z.y+z.h); }
+}
+const btn=(g,zone,x,y,w,h,label,f,on=true)=>{rr(g,x,y,w,h,h/2,on?WARM:LINE);txt(g,label,x+w/2,y+h/2+h*.17,F(700,h*.48),on?DARK:INK,'center');zone(x-8,y-14,w+16,h+28,f);};
+const nice=raw=>{const p=Math.pow(10,Math.floor(Math.log10(raw)));return [1,2,2.5,5,10].map(k=>k*p).find(k=>k>=raw);};
+const ageMin=()=>M?(Date.now()-M.now)/6e4:0;
+const ageText=()=>{const a=ageMin();return a<1.5?'updated just now':a<90?'updated '+Math.round(a)+' min ago':'updated '+(a/60).toFixed(0)+' h ago';};
+
+let range=0; // 0 all, else days
+function drawEquity(g,w,h,zone){
+  rr(g,0,0,w,h,56,PANEL); txt(g,'Equity',80,100,F(600,46),SOFT); txt(g,ageText(),250,100,F(500,36),ageMin()>15?DOWN:SOFT); txt(g,usd(M.eq,2),76,222,F(700,118),INK);
+  [['Balance profit',pct(M.balp/M.base*100),pl(M.balp,2),M.balp],['Equity profit',pct(M.eqp/M.base*100),pl(M.eqp,2),M.eqp],['Open trades',pl(M.open,2),live.pos.length+' running',M.open]].forEach((k,i)=>{const x=1010+i*500;txt(g,k[0],x,100,F(600,40),SOFT);txt(g,k[1],x,174,F(700,72),tone(k[3]));txt(g,k[2],x,228,F(500,40),INK);});
+  const from=range?Math.max(M.t0,M.now-range*864e5):M.t0, cut=a=>{let i=a.findIndex(p=>p[0]>=from);if(i>0)return [[from,a[i-1][1]],...a.slice(i)];return a;};
+  const E=cut(M.equity),B=cut(M.balance),L=80,Q=w-240,T=300,D=h-100,all=E.concat(B).map(p=>p[1]);let lo=Math.min(...all),hi=Math.max(...all);const pad=(hi-lo||1)*.08;lo-=pad;hi+=pad;
+  const X=t=>L+(Q-L)*(t-from)/(M.now-from),Y=v=>D-(D-T)*(v-lo)/(hi-lo),st=nice((hi-lo)/4);
+  for(let v=Math.ceil(lo/st)*st;v<=hi;v+=st){g.strokeStyle=Math.abs(v-M.base)<1e-6?'#8d78a8':LINE;g.lineWidth=2;g.beginPath();g.moveTo(L,Y(v));g.lineTo(Q,Y(v));g.stroke();txt(g,usd(v),Q+32,Y(v)+12,F(500,36),SOFT);}
+  g.beginPath();B.forEach((p,i)=>{if(!i)g.moveTo(X(p[0]),Y(p[1]));else{g.lineTo(X(p[0]),Y(B[i-1][1]));g.lineTo(X(p[0]),Y(p[1]));}});g.strokeStyle='#a48fc0';g.lineWidth=4;g.setLineDash([14,10]);g.stroke();g.setLineDash([]);
+  g.beginPath();E.forEach((p,i)=>i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1])));g.strokeStyle=WARM;g.lineWidth=8;g.lineJoin='round';g.stroke();
+  g.lineTo(Q,D);g.lineTo(L,D);const q=g.createLinearGradient(0,T,0,D);q.addColorStop(0,'rgba(255,200,140,.35)');q.addColorStop(1,'rgba(255,200,140,0)');g.fillStyle=q;g.fill();
+  g.fillStyle=INK;g.beginPath();g.arc(Q,Y(M.eq),15,0,7);g.fill();
+  for(let i=0;i<5;i++){const t=from+(M.now-from)*i/5;txt(g,new Date(t).toLocaleDateString('en-GB',{day:'numeric',month:'short'}),X(t),h-44,F(500,36),SOFT);}
+  let x=w-860;[['All',0],['30 days',30],['7 days',7]].forEach(k=>{const bw=k[1]?200:120;btn(g,zone,x,h-84,bw,60,k[0],()=>{range=k[1];queue.add(S.equity);},range==k[1]);x+=bw+20;});
+  g.strokeStyle='#a48fc0';g.lineWidth=5;g.setLineDash([14,10]);g.beginPath();g.moveTo(x+4,h-54);g.lineTo(x+70,h-54);g.stroke();g.setLineDash([]);txt(g,'Balance',x+84,h-42,F(500,36),SOFT);
+}
+let open='';
+function drawStrategies(g,w,h,zone){
+  const s=M.strats.find(x=>x.name==open); rr(g,0,0,w,h,56,PANEL); if(s) return drawOne(g,w,h,zone,s); open='';
+  const n=M.strats.length,rows=Math.max(4,Math.ceil(n/3)),rh=(h-160)/rows;
+  txt(g,n+' strategies',70,98,F(700,60),INK);txt(g,'closed profit, tap one to open it',w-70,98,F(500,42),SOFT,'right');
+  const max=Math.max(1,...M.strats.map(s=>Math.abs(s.net)));
+  M.strats.forEach((s,i)=>{const cw=(w-188)/3,x=70+(i%3)*(cw+24),y=140+Math.floor(i/3)*rh,bh=rh-20;
+    rr(g,x,y,cw,bh,26,BOX);txt(g,s.name,x+28,y+50,F(600,40),INK);if(s.on)txt(g,'open '+pl(s.open),x+cw-28,y+50,F(600,36),tone(s.open),'right');
+    if(s.n){txt(g,pl(s.net),x+28,y+110,F(700,54),tone(s.net));txt(g,s.n+(s.n==1?' trade':' trades'),x+cw-28,y+108,F(500,36),SOFT,'right');rr(g,x+28,y+bh-28,Math.max(12,(cw-56)*Math.abs(s.net)/max),10,5,tone(s.net));}
+    else txt(g,s.on?'No closed trade yet':'No trades yet',x+28,y+108,F(500,40),SOFT);
+    zone(x,y,cw,bh,()=>{open=s.name;queue.add(S.strategies);});});
+}
+function drawOne(g,w,h,zone,s){
+  const i=M.strats.indexOf(s),n=M.strats.length,to=k=>()=>{open=k<0?'':M.strats[k].name;queue.add(S.strategies);},c=s.net<0?DOWN:UP;
+  btn(g,zone,60,44,220,88,'All '+n,to(-1));btn(g,zone,w-450,44,186,88,'Prev',to((i+n-1)%n));btn(g,zone,w-246,44,186,88,'Next',to((i+1)%n));
+  txt(g,s.name,320,110,F(700,66),INK);const nw=g.measureText(s.name).width;txt(g,s.sy,320+nw+30,110,F(500,42),SOFT,'left',w-450-350-nw-40);
+  const L=70,Q=850,T=240,B=780;txt(g,'Profit after each closed trade',L,200,F(600,38),SOFT);
+  if(s.n){const e=s.eq;let lo=Math.min(...e),hi=Math.max(...e);if(hi==lo)hi+=1;const X=i=>L+(Q-L)*i/s.n,Y=v=>B-(B-T)*(v-lo)/(hi-lo),st=nice((hi-lo)/4);
+    for(let v=Math.ceil(lo/st)*st;v<=hi+1e-9;v+=st){g.strokeStyle=Math.abs(v)<1e-9?'#8d78a8':LINE;g.lineWidth=2;g.beginPath();g.moveTo(L,Y(v));g.lineTo(Q,Y(v));g.stroke();txt(g,usd(v),Q+24,Y(v)+12,F(500,34),SOFT);}
+    g.beginPath();e.forEach((v,i)=>i?g.lineTo(X(i),Y(v)):g.moveTo(X(i),Y(v)));g.strokeStyle=c;g.lineWidth=8;g.lineJoin='round';g.stroke();g.lineTo(Q,Y(0));g.lineTo(L,Y(0));g.globalAlpha=.16;g.fillStyle=c;g.fill();g.globalAlpha=1;
+    g.fillStyle=INK;g.beginPath();g.arc(Q,Y(e[s.n]),13,0,7);g.fill();txt(g,'Start',L,846,F(500,36),SOFT);txt(g,'Trade '+s.n,Q,846,F(500,36),SOFT,'right');
+  }else txt(g,s.on?'Its first trade is still open.':'It has not traded yet.',(L+Q)/2,(T+B)/2,F(600,44),SOFT,'center');
+  const m=v=>v==null?'–':pl(v);
+  [['Closed profit',m(s.net),tone(s.net)],['Open now',s.on?pl(s.open):'None',s.on?tone(s.open):INK],['Trades',s.n],['Win rate',s.n?num(s.win,0)+'%':'–'],['Profit factor',num(s.pf)],['Sharpe',num(s.sharpe)],
+   ['Average win',m(s.avgW),UP],['Average loss',m(s.avgL),DOWN],['Win / loss size',num(s.pay)],['Per trade',m(s.exp),tone(s.exp||0)],['Per trade in R',s.r==null?'–':num(s.r)+' R'],['Biggest dip',s.n?usd(-s.dip):'–',s.dip?DOWN:INK],
+   ['Best trade',m(s.best),tone(s.best||0)],['Worst trade',m(s.worst),tone(s.worst||0)],['Average hold',s.hold==null?'–':span(s.hold)]]
+  .forEach((k,i)=>{const cw=304,x=1070+(i%3)*(cw+16),y=168+Math.floor(i/3)*138;rr(g,x,y,cw,124,22,BOX);txt(g,k[0],x+22,y+46,F(500,34),SOFT);txt(g,k[1],x+22,y+100,F(700,46),k[2]||INK);});
+}
+function drawStats(g,w,h){
+  const s=M.s,q=M.q,m=v=>v==null?'–':pl(v),n=M.days.length-1; rr(g,0,0,w,h,56,PANEL);txt(g,'Statistics',70,98,F(700,60),INK);
+  txt(g,n<60?'only '+n+' trading days so far: the ratios will still move a lot':n+' trading days',w-70,98,F(500,38),SOFT,'right');
+  const wait=M.life<90?'after 90 days':'–';
+  [['Profit',[['On balance',pct(M.balp/M.base*100),M.balp],['On equity',pct(M.eqp/M.base*100),M.eqp],['Today',m(M.today),M.today],['This week',m(M.week),M.week],['This month',m(M.month),M.month],['This year',m(M.yr),M.yr],['Per year',M.year==null?wait:pct(M.year,1),M.year||0],['Best day',m(M.best),M.best],['Worst day',m(M.worst),M.worst],['Days up',num(M.up,0)+'%']]],
+   ['Risk',[['Sharpe',num(q.sharpe)],['Sortino',num(q.sortino)],['Calmar',M.year==null?wait:num(M.year/M.mdd)],['Recovery factor',num(M.eqp/(M.peak*M.mdd/100))],['SQN',num(s.sqn)],['Volatility a year',q.vol==null?'–':num(q.vol,1)+'%'],['Biggest equity dip',num(M.mdd)+'%'],['Biggest balance dip',num(M.bd)+'%'],['Below peak now',num(M.dd)+'%'],['Longest below peak',num(M.under,0)+' d']]],
+   ['Closed trades',[['Trades',s.n],['Win rate',num(s.win,0)+'%'],['Profit factor',num(s.pf)],['Total won',m(s.gw),s.gw],['Total lost',m(-s.gl),-s.gl],['Buys won',s.buys],['Sells won',s.sells],['Wins in a row',s.ws],['Losses in a row',s.ls],['Trades a week',num(s.n/Math.max(1,M.life/7),1)]]],
+   ['Averages and costs',[['Per trade',m(s.exp),s.exp],['In R ('+s.rn+' trades)',s.r==null?'–':num(s.r)+' R',s.r],['Average win',m(s.avgW),1],['Average loss',m(s.avgL),-1],['Win / loss size',num(s.pay)],['Best trade',m(s.best),s.best],['Worst trade',m(s.worst),s.worst],['Average hold',s.hold==null?'–':span(s.hold)],['Commission',m(s.fees),s.fees],['Swap',m(s.swap),s.swap]]]]
+  .forEach((c,i)=>{const cw=(w-140-60)/4,x=70+i*(cw+20);rr(g,x,136,cw,h-190,26,BOX);txt(g,c[0],x+24,190,F(700,40),WARM);c[1].forEach((r,k)=>{const y=250+k*62;txt(g,r[0],x+24,y,F(500,33),SOFT);txt(g,r[1],x+cw-24,y,F(700,36),r[2]===undefined?INK:tone(r[2]||0),'right');});});
+}
+let cal={mode:'month',y:0,m:0,d:''};
+function drawCalendar(g,w,h,zone){
+  rr(g,0,0,w,h,56,PANEL); const re=o=>()=>{Object.assign(cal,o);queue.add(S.calendar);}, day=d=>M.cal[d], pre=cal.y+'-'+String(cal.m+1).padStart(2,'0');
+  const total=k=>{let v=0,n=0;for(const d in M.cal)if(d.startsWith(k)){v+=M.cal[d].v;n+=M.cal[d].n;}return {v,n};}, before=k=>{let b=M.base;for(const d in M.cal)if(d<k)b+=M.cal[d].v;return b;};
+  const fill=(x,y,cw,ch,v,max)=>{rr(g,x,y,cw,ch,18,BOX);if(v){g.globalAlpha=.18+.42*Math.min(1,Math.abs(v)/max);rr(g,x,y,cw,ch,18,v>0?'#2f9c68':'#c24d42');g.globalAlpha=1;}};
+  const head=(t,k,step)=>{const q=total(k);txt(g,t,70,106,F(700,60),INK);const tw=g.measureText(t).width;txt(g,q.n?pl(q.v)+'  '+pct(q.v/before(k)*100):'no closed trades',70+tw+36,106,F(700,50),q.n?tone(q.v):SOFT);
+    btn(g,zone,w-660,44,210,84,cal.mode=='year'?'Month':'Year',re({mode:cal.mode=='year'?'month':'year'}));btn(g,zone,w-430,44,170,84,'Prev',step(-1));btn(g,zone,w-240,44,170,84,'Next',step(1));};
+  if(cal.mode=='day'){
+    const c=day(cal.d),t=c?c.t:[],D=new Date(cal.d+'T00:00:00Z');txt(g,D.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}),70,106,F(700,56),INK);btn(g,zone,w-280,44,210,84,'Back',re({mode:'month'}));
+    txt(g,t.length+(t.length==1?' closed trade, ':' closed trades, ')+pl(c?c.v:0,2),70,180,F(700,44),tone(c?c.v:0));
+    t.slice(0,9).forEach((x,i)=>{const y=212+i*72;rr(g,70,y,w-140,62,18,BOX);txt(g,clock(x.out),96,y+44,F(500,38),SOFT);txt(g,x.strat||'Other',280,y+44,F(600,40),INK);txt(g,x.side+' '+x.li+' '+x.sym,760,y+44,F(500,38),INK);txt(g,span((x.out-x.in)/36e5),1330,y+44,F(500,38),SOFT);txt(g,pl(x.net,2),w-100,y+44,F(700,42),tone(x.net),'right');});
+    if(t.length>9)txt(g,'and '+(t.length-9)+' more',70,h-20,F(500,34),SOFT);return;}
+  if(cal.mode=='year'){
+    head(String(cal.y),String(cal.y),s=>re({y:cal.y+s}));const q=MON.map((_,i)=>total(cal.y+'-'+String(i+1).padStart(2,'0'))),max=Math.max(1,...q.map(x=>Math.abs(x.v)));
+    MON.forEach((n,i)=>{const cw=(w-140-60)/4,ch=218,x=70+(i%4)*(cw+20),y=166+Math.floor(i/4)*(ch+18),k=cal.y+'-'+String(i+1).padStart(2,'0'),c=q[i];fill(x,y,cw,ch,c.v,max);txt(g,n,x+26,y+54,F(600,42),INK);
+      if(c.n){txt(g,pl(c.v),x+26,y+126,F(700,58),INK);txt(g,pct(c.v/before(k)*100)+', '+c.n+(c.n==1?' trade':' trades'),x+26,y+180,F(500,38),SOFT);}else txt(g,'–',x+26,y+124,F(600,48),SOFT);zone(x,y,cw,ch,re({mode:'month',m:i}));});return;}
+  head(MON[cal.m]+' '+cal.y,pre,s=>()=>{const t=cal.y*12+cal.m+s;re({y:Math.floor(t/12),m:t%12})();});
+  const n=new Date(Date.UTC(cal.y,cal.m+1,0)).getUTCDate(),weeks=[];for(let d=1;d<=n;d++){const k=pre+'-'+String(d).padStart(2,'0'),c=wday(k);if(!weeks.length||(c==0&&d>1))weeks.push({v:0,n:0,d:[]});const W=weeks[weeks.length-1],q=day(k);if(q){W.v+=q.v;W.n+=q.n;}W.d.push([c,k,d]);}
+  const rows=weeks.filter(W=>W.d.some(x=>x[0]<5)||W.n),cw=(w-140-5*14)/6,ch=(h-200-46)/rows.length-14,max=Math.max(1,...Object.keys(M.cal).filter(k=>k.startsWith(pre)).map(k=>Math.abs(M.cal[k].v)));
+  ['Mon','Tue','Wed','Thu','Fri','Week'].forEach((t,i)=>txt(g,t,70+i*(cw+14)+cw/2,184,F(600,36),SOFT,'center'));
+  rows.forEach((W,r)=>{const y=204+r*(ch+14);W.d.forEach(([c,k,d])=>{const q=day(k);if(c>4)return;const x=70+c*(cw+14);fill(x,y,cw,ch,q?q.v:0,max);txt(g,d,x+18,y+42,F(600,34),k==M.last?WARM:SOFT);
+      if(q){txt(g,q.n+(q.n==1?' trade':' trades'),x+cw-18,y+42,F(500,30),SOFT,'right');txt(g,pl(q.v),x+18,y+ch-20,F(700,48),INK);zone(x,y,cw,ch,re({mode:'day',d:k}));}if(k==M.last){g.strokeStyle=WARM;g.lineWidth=4;g.strokeRect(x+3,y+3,cw-6,ch-6);}});
+    if(W.n){const x=70+5*(cw+14);txt(g,pl(W.v),x+cw/2,y+ch/2+6,F(700,46),tone(W.v),'center');txt(g,W.n+(W.n==1?' trade':' trades'),x+cw/2,y+ch/2+46,F(500,30),SOFT,'center');}});
+}
+function drawRisk(g,w,h){
+  const lim=live.risk.ddLimit,b=live.hb,old=ageMin()>15;rr(g,0,0,w,h,56,PANEL);txt(g,'Risk',70,98,F(700,60),INK);
+  const cx=430,cy=540,r=280,a0=Math.PI*.8,a1=Math.PI*2.2,at=v=>a0+(a1-a0)*Math.min(1,Math.max(.004,v/lim));g.lineCap='round';g.lineWidth=54;g.strokeStyle=LINE;g.beginPath();g.arc(cx,cy,r,a0,a1);g.stroke();
+  g.strokeStyle=M.dd>lim*.6?DOWN:WARM;g.beginPath();g.arc(cx,cy,r,a0,at(M.dd));g.stroke();g.lineCap='butt';
+  txt(g,num(M.dd,1)+'%',cx,cy+30,F(700,124),INK,'center');txt(g,'below the peak',cx,cy+90,F(500,42),SOFT,'center');txt(g,'Worst so far '+num(M.mdd,1)+'%',cx,cy+240,F(600,42),INK,'center');txt(g,'No new trades at '+lim+'%',cx,cy+296,F(500,40),SOFT,'center');
+  const notes=live.bell||[],s=live.sys||{};
+  [['Robot',old?'No news for '+Math.round(ageMin())+' min':b.breaker?'Stopped at the limit':b.state=='running'?(b.algo?'Running':'Trading is off'):b.state,old||b.breaker||b.state!='running'||!b.algo],
+   ['Broker link',b.connected?'Connected, '+Math.round(b.ping)+' ms':'Disconnected',!b.connected],
+   ['Market',b.market?'Open':'Closed'],
+   ['Laptop',s.batt==null?'–':(s.ac?'Plugged in, ':'On battery, ')+Math.round(s.batt)+'%',s.ac===false],
+   ['Notices',notes.length?notes[0][3]:'None',notes.some(n=>n[1]>1)]]
+  .forEach((k,i)=>{const y=136+i*146;rr(g,830,y,w-900,132,24,BOX);txt(g,k[0],864,y+48,F(500,38),SOFT);txt(g,k[1],864,y+102,F(700,46),k[2]?DOWN:INK,'left',w-970);});
+}
+const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,62,2048,896,drawStrategies),stats:new Screen(-148,62,2048,896,drawStats),calendar:new Screen(148,62,2048,896,drawCalendar),risk:new Screen(75,52,1720,896,drawRisk)};
+const PLACES=[['equity','Equity',0],['strategies','Strategies',-80],['stats','Statistics',-148],['calendar','Calendar',148],['risk','Risk',75]];
+// over each screen, in the headset only: buttons that turn you to another screen
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],46,1600,120,(g,w,h,zone)=>PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>turnTo(q[2]),q==p)),{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+
+// ==== table of open trades ====
+let cols=[],card=null,chosen='';
+{ const std=(c,r)=>new THREE.MeshStandardMaterial({color:lin(c),roughness:r}),put=(m,y)=>{m.position.set(0,y,-1.75);tableG.add(m);return m;};
+  put(new THREE.Mesh(new THREE.CylinderGeometry(.92,.88,.05,72),std('#4a2f5e',.35)),.8);put(new THREE.Mesh(new THREE.CylinderGeometry(.09,.36,.78,40),std('#3a2549',.5)),.39);put(new THREE.Mesh(new THREE.TorusGeometry(.92,.012,10,96),new THREE.MeshBasicMaterial({color:lin(WARM)})),.825).rotation.x=Math.PI/2;tableG.visible=false; }
+const items=new THREE.Group();tableG.add(items);
+function buildTable(){
+  items.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose();}});items.clear();cols=[];card=null;tableG.visible=true;
+  const P=live.pos.slice(0,18),per=P.length>12?6:P.length>7?Math.ceil(P.length/2):7,rows=Math.ceil(P.length/per),max=Math.max(1,...P.map(p=>Math.abs(p[8]+p[9])));
+  const label=(w,h,x,y,z,tex,tilt)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({transparent:true,map:tex}));m.position.set(x,y,z);m.rotation.x=tilt;items.add(m);return m;};
+  if(!P.length){label(.9,.16,0,.87,-1.7,paint(1080,192,(g,w,h)=>txt(g,'No open trades',w/2,126,F(700,100),INK,'center')),-.95);return;}
+  P.forEach((p,i)=>{const r=Math.floor(i/per),k=i%per,n=Math.min(per,P.length-r*per),v=p[8]+p[9],x=(k-(n-1)/2)*(n>6?.235:.27),z=(rows==1?-1.88:-2.08)+r*.38+Math.abs(k-(n-1)/2)*.03,h=.05+.24*Math.abs(v)/max,c=v<0?DOWN:UP;
+    const m=new THREE.Mesh(new THREE.CylinderGeometry(.065,.065,h,32),new THREE.MeshStandardMaterial({color:lin(c),emissive:lin(c),emissiveIntensity:.2,roughness:.3}));m.position.set(x,.826+h/2,z);m.userData.id=p[0];items.add(m);cols.push(m);
+    label(.23,.11,x,.846,z+.17,paint(464,222,(g,w)=>{txt(g,p[1],w/2,88,F(700,82),INK,'center');txt(g,pl(v),w/2,184,F(700,86),c,'center');}),-.95);});
+  pick(P.some(p=>p[0]==chosen)?chosen:P[0][0]);
+}
+function pick(id){
+  chosen=id;const p=live.pos.find(q=>q[0]==id),m=cols.find(c=>c.userData.id==id);if(!p||!m)return;const v=p[8]+p[9],f=x=>x?String(x):'none';
+  if(card){card.material.map.dispose();card.material.dispose();card.geometry.dispose();items.remove(card);}
+  card=new THREE.Mesh(new THREE.PlaneGeometry(.68,.34),new THREE.MeshBasicMaterial({transparent:true,map:paint(1200,600,(g,w,h)=>{rr(g,0,0,w,h,60,WARM);txt(g,p[1]+'  '+pl(v,2),56,120,F(700,92),DARK,'left',w-100);txt(g,p[2]+' '+p[3]+', '+p[11],56,212,F(600,64),DARK,'left',w-100);
+    txt(g,'In at '+p[4]+', now '+p[7],56,320,F(500,58),DARK);txt(g,'Stop '+f(p[5])+', target '+f(p[6]),56,408,F(500,58),DARK);txt(g,'Swap '+pl(p[9],2)+', open for '+span((M.now-utc(p[10]))/36e5),56,496,F(500,58),DARK);})}));
+  card.position.set(Math.max(-.42,Math.min(.42,m.position.x)),1.29,-2.02);card.lookAt(0,1.6,.3);items.add(card);cols.forEach(c=>c.material.emissiveIntensity=c==m?.6:.2);
+}
+
+// ==== pointing: finger, mouse, controllers and hands all go through here ====
+const ray=new THREE.Raycaster();
+function hitRay(){ const L=[...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),...cols].filter(m=>m.visible); if(card)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
+  if(h.object===card)return {p:h.point,d:h.distance}; if(h.object.userData.id)return {p:h.point,d:h.distance,f:()=>pick(h.object.userData.id)};
+  const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f}; }
+
+// ==== flat view: phone, laptop, headset browser window ====
+const VIEWS={equity:[0,3],strategies:[-80,6,1.25],stats:[-148,6,1.25],calendar:[148,6,1.25],risk:[75,6,1.4],trades:[0,-15,.9]};
+let yaw=0,pitch=0,ty=0,tp=0,zoom=1,back=0,view='equity';const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const nav=$('nav');[...PLACES.map(p=>[p[0],p[1]]),['trades','Trades']].forEach(p=>{const b=document.createElement('button');b.textContent=p[1];b.dataset.v=p[0];b.onclick=()=>{if(p[0]=='strategies'&&open){open='';queue.add(S.strategies);}if(p[0]=='calendar'&&cal.mode=='day'){cal.mode='month';queue.add(S.calendar);}go(p[0]);};nav.append(b);});
+const press=v=>[...nav.children].forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==v));
+function go(v,jump){if(!VIEWS[v])v='equity';view=v;ty=VIEWS[v][0];while(ty-yaw>180)ty-=360;while(ty-yaw<-180)ty+=360;tp=VIEWS[v][1];zoom=innerWidth<innerHeight&&VIEWS[v][2]||1;if(jump||calm){yaw=ty;pitch=tp;}press(v);size();}
+function size(){if(R.xr.isPresenting)return;const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;back=w<h&&view!='trades'?2.5:0;const hf=rad(w<h?56:84)/zoom;cam.fov=Math.min(96,2*Math.atan(Math.tan(hf/2)/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
+addEventListener('resize',size);
+const ps=new Map();let moved=0,pinch=0;const aim=e=>{ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam);return M?hitRay():null;};
+cv.addEventListener('pointerdown',e=>{try{cv.setPointerCapture(e.pointerId);}catch(x){}ps.set(e.pointerId,[e.clientX,e.clientY]);if(ps.size==1)moved=0;pinch=0;});
+cv.addEventListener('pointermove',e=>{const p=ps.get(e.pointerId);if(!p){const h=aim(e);cv.style.cursor=h&&h.f?'pointer':'';return;}const dx=e.clientX-p[0],dy=e.clientY-p[1];ps.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.abs(dx)+Math.abs(dy);
+  if(ps.size==2){const[a,b]=[...ps.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch){zoom=Math.max(.8,Math.min(4,zoom*d/pinch));size();}pinch=d;return;}
+  if(moved>6){const k=cam.fov/innerHeight;ty-=dx*k;tp=Math.max(-60,Math.min(60,tp+dy*k));yaw=ty;pitch=tp;press('');}});
+const lift=e=>{if(!ps.delete(e.pointerId))return;if(e.type=='pointerup'&&moved<=6){const h=aim(e);if(h&&h.f)h.f();}};cv.addEventListener('pointerup',lift);cv.addEventListener('pointercancel',lift);
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.8,Math.min(4,zoom*(e.deltaY<0?1.08:.93)));size();},{passive:false});
+cv.addEventListener('keydown',e=>{const k={ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,6],ArrowDown:[0,-6]}[e.key];if(k){e.preventDefault();ty+=k[0];tp=Math.max(-60,Math.min(60,tp+k[1]));press('');}});
+
+// ==== headset ====
+const HOME=.3; let pose=null,placed=false,latch=false;
+const hands=[0,1].map(i=>{const c=R.xr.getController(i),l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:lin(WARM),transparent:true,opacity:.7})),dot=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:'#ffffff'}));
+  dot.visible=false;c.add(l);rig.add(c);scene.add(dot);c.addEventListener('select',()=>{const h=point(c);if(h&&h.f)h.f();});return {c,l,dot};});
+function point(c){c.updateWorldMatrix(true,false);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);return M?hitRay():null;}
+const headYaw=()=>{const q=pose.orientation,f=new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(q.x,q.y,q.z,q.w));return Math.atan2(f.x,-f.z);}; // right = positive
+function turnTo(deg){ // stand in the middle, facing that screen
+  if(!pose)return;const a=headYaw()-rad(deg),p=pose.position;rig.rotation.y=a;rig.position.set(-(p.x*Math.cos(a)+p.z*Math.sin(a)),0,HOME-(-p.x*Math.sin(a)+p.z*Math.cos(a)));rig.updateMatrixWorld(true);}
+function snap(dir){const p=pose.position,at=a=>[p.x*Math.cos(a)+p.z*Math.sin(a),-p.x*Math.sin(a)+p.z*Math.cos(a)],a=rig.rotation.y,b=a-dir*Math.PI/6,u=at(a),v=at(b);rig.position.x+=u[0]-v[0];rig.position.z+=u[1]-v[1];rig.rotation.y=b;rig.updateMatrixWorld(true);}
+async function enter(mode){
+  try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking']});placed=false;
+    world.visible=mode!='immersive-ar';tabs.forEach(t=>t.mesh.visible=true);
+    s.addEventListener('end',()=>{world.visible=true;tabs.forEach(t=>t.mesh.visible=false);hands.forEach(h=>h.dot.visible=false);pose=null;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
+    await R.xr.setSession(s);
+  }catch(e){note('The headset did not start: '+e.message);}
+}
+$('vr').onclick=()=>enter('immersive-vr');$('ar').onclick=()=>enter('immersive-ar');
+if(navigator.xr){navigator.xr.isSessionSupported('immersive-vr').then(y=>$('vr').hidden=!y).catch(()=>0);navigator.xr.isSessionSupported('immersive-ar').then(y=>$('ar').hidden=!y).catch(()=>0);}
+
+function frame(t,xf){
+  for(const s of queue){queue.delete(s);if(M)s.paint();break;}
+  if(R.xr.isPresenting&&xf){const vp=xf.getViewerPose(R.xr.getReferenceSpace());if(vp){pose=vp.transform;if(!placed){placed=true;turnTo(0);}
+      let ax=0;for(const s of R.xr.getSession().inputSources)if(s.gamepad&&s.gamepad.axes.length>3&&Math.abs(s.gamepad.axes[2])>Math.abs(ax))ax=s.gamepad.axes[2];
+      if(Math.abs(ax)>.7){if(!latch){latch=true;snap(Math.sign(ax));}}else if(Math.abs(ax)<.3)latch=false;}
+    hands.forEach(h=>{const q=h.c.visible?point(h.c):null;h.dot.visible=!!q;h.l.scale.z=q?q.d:2;if(q){h.dot.position.copy(q.p);h.dot.scale.setScalar(q.d*(q.f?.006:.0035));}});
+  }else{yaw+=(ty-yaw)*.1;pitch+=(tp-pitch)*.1;cam.rotation.set(rad(pitch),-rad(yaw),0);cam.position.set(-Math.sin(rad(yaw))*back,1.65,HOME+Math.cos(rad(yaw))*back);}
+  R.render(scene,cam);
+}
+
+// ==== start, code, refresh ====
+const note=s=>{$('note').textContent=s;$('note').hidden=!s;};
+const store=(v)=>{try{v===undefined?0:v===null?localStorage.removeItem('vrroom'):localStorage.setItem('vrroom',v);return localStorage.getItem('vrroom');}catch(e){return null;}};
+let shownAge='';
+function show(){Object.values(S).forEach(s=>queue.add(s));buildTable();shownAge=ageText();note('Data '+ageText());}
+async function refresh(){if(!keys)return;try{await load(keys);show();}catch(e){note((e.message=='busy'?'GitHub asked to wait, trying again soon. ':'No connection right now. ')+'Data '+ageText());}}
+async function start(code,keep){
+  const c=code.toUpperCase().replace(/[^A-Z0-9]/g,'');if(c.length!=12){$('msg').textContent='The code has 12 letters and numbers.';return;}
+  $('open').disabled=true;$('open').textContent='Opening';$('msg').textContent='';
+  try{const k=await makeKeys(c);await load(k);keys=k;if(keep)store(c);const d=M.last;cal={mode:'month',y:+d.slice(0,4),m:d.slice(5,7)-1,d};
+    try{await Promise.race([Promise.all([500,600,700].map(w=>document.fonts.load(F(w,40)))),new Promise(r=>setTimeout(r,2500))]);}catch(e){}
+    $('gate').hidden=true;$('nav').hidden=$('xr').hidden=false;show();go('equity',true);clearInterval(timer);timer=setInterval(refresh,5*6e4);
+  }catch(e){if(e.message=='code')store(null);$('msg').textContent=e.message=='code'?'That code did not match. Check it and try again.':e.message=='busy'?'GitHub asked to wait. Try again in a few minutes.':'Could not load the data. Check the connection and try again.';}
+  $('open').disabled=false;$('open').textContent='Open';
+}
+$('form').onsubmit=e=>{e.preventDefault();start($('code').value,$('keep').checked);};
+$('lock').onclick=()=>{store(null);location.reload();};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ageMin()>6)refresh();});
+setInterval(()=>{if(M&&ageText()!=shownAge){shownAge=ageText();queue.add(S.equity);if(ageMin()>15)queue.add(S.risk);note('Data '+shownAge);}},3e4);
+size();R.setAnimationLoop(frame);const saved=store();if(saved){$('code').value=saved;start(saved,true);}
+}
