@@ -116,21 +116,43 @@ scene.add(new THREE.HemisphereLight('#fff3e6','#5a4668',1)); { const l=new THREE
 // [file, name, which part of the photo is straight ahead (0..1), distance to its walls or horizon in metres]
 const PLACE=[['night','City at night',.62,70],['rooftop','City rooftop',.6,60],['beach','Beach',.5,80],['sunrise','Beach sunrise',.6,80],['alps','Alps',.58,90],['snow','Snow',.62,80],['stars','Starry night',.7,80],['lounge','Lounge',.55,8],['fire','Fireside',.57,6],['forest','Forest',.5,30]];
 const EYE=1.65;
-function dome(far){ // a sphere whose lower half is pressed onto the real floor, so the ground has true depth and the table stands on it
+function dome(far,flat){ // a sphere whose lower half is pressed onto the real floor, so the ground has true depth and the table stands on it
   const g=new THREE.SphereGeometry(1,192,128),p=g.attributes.position;
-  for(let i=0;i<p.count;i++){const x=-p.getX(i),y=p.getY(i),z=p.getZ(i),r=y<-1e-4?Math.min(far,EYE/-y):far;p.setXYZ(i,x*r,EYE+y*r,z*r);}
+  for(let i=0;i<p.count;i++){const x=-p.getX(i),y=p.getY(i),z=p.getZ(i),r=!flat&&y<-1e-4?Math.min(far,EYE/-y):far;p.setXYZ(i,x*r,EYE+y*r,z*r);}
   return g; }
 const pano=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));pano.visible=false;pano.frustumCulled=false;world.add(pano);
+// ---- your own photo: kept in this browser only (IndexedDB), never sent anywhere ----
+let myBlob=null, myKind='';
+const box=fn=>new Promise((ok,no)=>{const r=indexedDB.open('vrroom',1);r.onupgradeneeded=()=>r.result.createObjectStore('f');r.onerror=()=>no(r.error);r.onsuccess=()=>{const d=r.result,t=d.transaction('f','readwrite'),q=fn(t.objectStore('f'));t.oncomplete=()=>{ok(q.result);d.close();};t.onerror=()=>{no(t.error);d.close();};};});
+async function takePhoto(blob){ // reads it once: is it a picture this browser knows, a 360 photo or a normal one? + the small picture for the menu
+  const b=await createImageBitmap(blob),a=b.width/b.height,head=new TextDecoder('latin1').decode(await blob.slice(0,262144).arrayBuffer());
+  myKind=Math.abs(a-2)<.02&&(b.width>=5000||/equirectangular/i.test(head))?'360':'photo';
+  const c=document.createElement('canvas');c.width=512;c.height=256;const h=Math.min(b.height,b.width*150/392),w=h*392/150;c.getContext('2d').drawImage(b,(b.width-w)/2,(b.height-h)/2,w,h,60,50,392,150);b.close();thumbs.mine=c;myBlob=blob; }
+async function myPicture(W){
+  if(myKind=='360')return {pic:await createImageBitmap(myBlob,{resizeWidth:W,resizeHeight:W/2,resizeQuality:'high',imageOrientation:'flipY',premultiplyAlpha:'none'}),far:40};
+  // a normal photo: large in front of you, and a soft dark copy of it all round
+  const b=await createImageBitmap(myBlob),a=b.width/b.height,H=W/2,c=document.createElement('canvas'),s=document.createElement('canvas'),p=document.createElement('canvas');c.width=W;c.height=H;s.width=64;s.height=32;
+  const q=s.getContext('2d');q.drawImage(b,0,0,32,32);q.translate(64,0);q.scale(-1,1);q.drawImage(b,0,0,32,32); // mirrored: no seam behind you
+  const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(s,-W/4,0,W,H);g.drawImage(s,W*3/4,0,W,H);g.fillStyle='rgba(10,6,16,.45)';g.fillRect(0,0,W,H);
+  let dw,dh;if(a>2.2){dh=70;dw=Math.min(360,dh*a);dh=dw/a;}else{dw=150;dh=dw/a;if(dh>115){dh=115;dw=dh*a;}}
+  p.width=Math.round(W*dw/360);p.height=Math.round(W*dh/360);const k=p.getContext('2d');k.imageSmoothingQuality='high';k.drawImage(b,0,0,p.width,p.height);b.close();
+  k.globalCompositeOperation='destination-in';const e=.04,fade=(x,y)=>{const l=k.createLinearGradient(0,0,x,y);[[0,0],[e,1],[1-e,1],[1,0]].forEach(z=>l.addColorStop(z[0],'rgba(0,0,0,'+z[1]+')'));k.fillStyle=l;k.fillRect(0,0,p.width,p.height);};if(dw<359)fade(p.width,0);fade(0,p.height);
+  g.drawImage(p,(W-p.width)/2,Math.max(0,(H-p.height)/2-H*.05));return {pic:c,far:60,flat:true};
+}
+function askPhoto(){ if(R.xr.isPresenting)return;$('file').value='';$('file').click(); }
+$('file').onchange=async()=>{const x=$('file').files[0];if(!x)return;try{await takePhoto(x);}catch(e){note('That photo could not be opened. Use a JPG or PNG.');return;}
+  try{await box(o=>o.put(x,'photo'));}catch(e){note('The photo works now, but this browser could not keep it.');}if(place=='mine')place='';choose('mine');};
 let place='',wanted='';
 async function setPlace(id){
-  const q=PLACE.find(x=>x[0]==id)||PLACE[0];id=q[0];wanted=id;if(place==id)return;
+  const q=id=='mine'&&myBlob?['mine','My photo',.5,60]:PLACE.find(x=>x[0]==id)||PLACE[0];id=q[0];wanted=id;if(place==id)return;
   const big=!CONFIG.demo&&/OculusBrowser|Quest/i.test(navigator.userAgent)&&R.capabilities.maxTextureSize>=8192; // full 8K only in the headset
-  try{ const r=await fetch('bg-'+id+(big?'-8k':'-4k')+'.jpg');if(!r.ok)throw new Error('photo');
-    const pic=await createImageBitmap(await r.blob(),{imageOrientation:'flipY',premultiplyAlpha:'none',colorSpaceConversion:'none'});
-    if(wanted!=id){pic.close();return;} // another one was picked meanwhile
-    const tex=new THREE.Texture(pic);tex.encoding=THREE.sRGBEncoding;tex.flipY=false;tex.generateMipmaps=false;tex.minFilter=THREE.LinearFilter;tex.needsUpdate=true;R.initTexture(tex);
-    const m=pano.material;if(m.map){const o=m.map;m.map=null;o.dispose();}m.map=tex;m.needsUpdate=true;pano.geometry.dispose();pano.geometry=dome(q[3]);pano.rotation.y=(q[2]-.75)*2*Math.PI;pano.visible=true;place=id;
-    requestAnimationFrame(()=>setTimeout(()=>pic.close(),500));
+  try{ let pic,far=q[3],flat=false;
+    if(id=='mine')({pic,far,flat}=await myPicture(big?8192:4096));
+    else{const r=await fetch('bg-'+id+(big?'-8k':'-4k')+'.jpg');if(!r.ok)throw new Error('photo');pic=await createImageBitmap(await r.blob(),{imageOrientation:'flipY',premultiplyAlpha:'none',colorSpaceConversion:'none'});}
+    const done=()=>pic.close?pic.close():pic.width=pic.height=0;if(wanted!=id){done();return;} // another one was picked meanwhile
+    const tex=new THREE.Texture(pic);tex.encoding=THREE.sRGBEncoding;tex.flipY=!pic.close;tex.generateMipmaps=false;tex.minFilter=THREE.LinearFilter;tex.needsUpdate=true;R.initTexture(tex);
+    const m=pano.material;if(m.map){const o=m.map;m.map=null;o.dispose();}m.map=tex;m.needsUpdate=true;pano.geometry.dispose();pano.geometry=dome(far,flat);pano.rotation.y=(q[2]-.75)*2*Math.PI;pano.visible=true;place=id;
+    requestAnimationFrame(()=>setTimeout(done,500));
   }catch(e){if(!place)note('The background photo did not load.');}
   if(typeof picker!='undefined')queue.add(picker);
 }
@@ -144,11 +166,11 @@ const thumbs={};PLACE.forEach(p=>{const i=new Image();i.onload=()=>{thumbs[p[0]]
 function openPicker(deg){ picker.on=!picker.on;picker.mesh.rotation.y=-rad(deg);picker.paint();picker.mesh.visible=picker.on; }
 function drawPicker(g,w,h,zone){
   rr(g,0,0,w,h,56,'#160c22');txt(g,'Background',60,92,F(700,56),INK);btn(g,zone,w-250,34,190,80,'Close',()=>openPicker(0));
-  const L=PLACE.map(p=>[p[0],p[1]]);if(camOk)L.push(['','My room']);
+  const L=PLACE.map(p=>[p[0],p[1]]);L.push(['mine',myBlob?'My photo':'Add my photo']);if(camOk)L.push(['','My room']);
   L.forEach((p,i)=>{const cw=(w-120-60)/4,ch=228,x=60+(i%4)*(cw+20),y=140+Math.floor(i/4)*(ch+18),now=p[0]?!(myRoom&&camOk)&&savedPlace==p[0]:myRoom,im=thumbs[p[0]];
-    rr(g,x,y,cw,ch,24,BOX);if(im){g.save();g.beginPath();g.rect(x+8,y+8,cw-16,ch-72);g.clip();g.drawImage(im,60,50,392,150,x+8,y+8,cw-16,ch-72);g.restore();}else if(!p[0])txt(g,'Headset cameras',x+cw/2,y+92,F(500,38),SOFT,'center');
+    rr(g,x,y,cw,ch,24,BOX);if(im){g.save();g.beginPath();g.rect(x+8,y+8,cw-16,ch-72);g.clip();g.drawImage(im,60,50,392,150,x+8,y+8,cw-16,ch-72);g.restore();}else txt(g,p[0]?(R.xr.isPresenting?'Add it before Enter VR':'From this device'):'Headset cameras',x+cw/2,y+92,F(500,34),SOFT,'center');if(p[0]=='mine'&&myBlob&&!R.xr.isPresenting)btn(g,zone,x+cw-150,y+20,130,56,'Change',askPhoto);
     if(now){g.strokeStyle=WARM;g.lineWidth=8;g.strokeRect(x+4,y+4,cw-8,ch-8);}
-    txt(g,p[1]+(now&&p[0]&&place!=p[0]?', loading':''),x+22,y+ch-22,F(600,38),now?WARM:INK);zone(x,y,cw,ch,()=>p[0]?choose(p[0]):setRoom(true));});
+    txt(g,p[1]+(now&&p[0]&&place!=p[0]?', loading':''),x+22,y+ch-22,F(600,38),now?WARM:INK);zone(x,y,cw,ch,()=>p[0]=='mine'&&!myBlob?askPhoto():p[0]?choose(p[0]):setRoom(true));});
 }
 // ==== screens: bent round the viewer; each draws itself and lists the zones that can be tapped ====
 const queue=new Set(); // redrawn one a frame, so new data never makes the headset stutter
@@ -267,7 +289,7 @@ const PLACES=[['equity','Equity',0],['stats','Statistics',80],['strategies','Str
 const tabs=PLACES.map(p=>{const s=new Screen(p[2],54,1920,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>turnTo(q[2]),q==p));btn(g,zone,1610,20,300,80,'Background',()=>openPicker(p[2]),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 const picker=new Screen(0,52,1720,900,drawPicker,{r:3.5,high:1.75,y:2.2});picker.on=false;const paint0=picker.paint;picker.paint=function(){paint0.call(this);this.mesh.visible=this.on;};
-setPlace(savedPlace);
+(async()=>{try{const x=await box(o=>o.get('photo'));if(x)await takePhoto(x);}catch(e){}queue.add(picker);setPlace(savedPlace);})();
 
 // ==== table of open trades ====
 let cols=[],card=null,chosen='';
