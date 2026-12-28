@@ -122,6 +122,12 @@ function txt(g,s,x,y,f,c,al,max){g.font=f;g.fillStyle=c;g.textAlign=al||'left';s
   scene.add(new THREE.HemisphereLight('#ffd9c0','#4a2c5a',1));const l=new THREE.DirectionalLight('#ffcf9a',.8);l.position.set(2,5,2);scene.add(l);
 }
 
+// ==== background: the city, or your own room through the headset's cameras. The session is always the camera kind when the
+// headset has it, and the city simply covers the camera picture, so switching is instant.
+let camOk=false, myRoom=false; try{myRoom=localStorage.getItem('vrroom-bg')=='room';}catch(e){}
+function setRoom(on){ myRoom=on;try{localStorage.setItem('vrroom-bg',on?'room':'city');}catch(e){}
+  world.visible=!(on&&R.xr.isPresenting);$('bg').textContent='Background: '+(on?'my room':'city');$('bg').setAttribute('aria-pressed',on);tabs.forEach(s=>{const v=s.mesh.visible;s.paint();s.mesh.visible=v;}); }
+
 // ==== screens: bent round the viewer; each draws itself and lists the zones that can be tapped ====
 const queue=new Set(); // redrawn one a frame, so new data never makes the headset stutter
 class Screen{
@@ -231,7 +237,8 @@ function drawRisk(g,w,h){
 const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,62,2048,896,drawStrategies),stats:new Screen(-148,62,2048,896,drawStats),calendar:new Screen(148,62,2048,896,drawCalendar),risk:new Screen(75,52,1720,896,drawRisk)};
 const PLACES=[['equity','Equity',0],['strategies','Strategies',-80],['stats','Statistics',-148],['calendar','Calendar',148],['risk','Risk',75]];
 // over each screen, in the headset only: buttons that turn you to another screen
-const tabs=PLACES.map(p=>{const s=new Screen(p[2],46,1600,120,(g,w,h,zone)=>PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>turnTo(q[2]),q==p)),{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+// the last one switches the background: the city, or the headset's cameras
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],54,1920,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>turnTo(q[2]),q==p));if(camOk)btn(g,zone,1610,20,300,80,myRoom?'Show city':'Show my room',()=>setRoom(!myRoom),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 // ==== table of open trades ====
 let cols=[],card=null,chosen='';
@@ -280,7 +287,7 @@ cv.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.8,Math.min(4,z
 cv.addEventListener('keydown',e=>{const k={ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,6],ArrowDown:[0,-6]}[e.key];if(k){e.preventDefault();ty+=k[0];tp=Math.max(-60,Math.min(60,tp+k[1]));press('');}});
 
 // ==== headset ====
-const HOME=.3; let pose=null,placed=false,latch=false;
+const HOME=.3; let pose=null,placed=false,latch=false,aDown=false;
 const hands=[0,1].map(i=>{const c=R.xr.getController(i),l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:lin(WARM),transparent:true,opacity:.7})),dot=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:'#ffffff'}));
   dot.visible=false;c.add(l);rig.add(c);scene.add(dot);c.addEventListener('select',()=>{const h=point(c);if(h&&h.f)h.f();});return {c,l,dot};});
 function point(c){c.updateWorldMatrix(true,false);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);return M?hitRay():null;}
@@ -288,21 +295,22 @@ const headYaw=()=>{const q=pose.orientation,f=new THREE.Vector3(0,0,-1).applyQua
 function turnTo(deg){ // stand in the middle, facing that screen
   if(!pose)return;const a=headYaw()-rad(deg),p=pose.position;rig.rotation.y=a;rig.position.set(-(p.x*Math.cos(a)+p.z*Math.sin(a)),0,HOME-(-p.x*Math.sin(a)+p.z*Math.cos(a)));rig.updateMatrixWorld(true);}
 function snap(dir){const p=pose.position,at=a=>[p.x*Math.cos(a)+p.z*Math.sin(a),-p.x*Math.sin(a)+p.z*Math.cos(a)],a=rig.rotation.y,b=a-dir*Math.PI/6,u=at(a),v=at(b);rig.position.x+=u[0]-v[0];rig.position.z+=u[1]-v[1];rig.rotation.y=b;rig.updateMatrixWorld(true);}
-async function enter(mode){
+async function enter(mode=camOk?'immersive-ar':'immersive-vr'){
   try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking']});placed=false;
-    world.visible=mode!='immersive-ar';tabs.forEach(t=>t.mesh.visible=true);
+    tabs.forEach(t=>t.mesh.visible=true);
     s.addEventListener('end',()=>{world.visible=true;tabs.forEach(t=>t.mesh.visible=false);hands.forEach(h=>h.dot.visible=false);pose=null;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
-    await R.xr.setSession(s);
+    await R.xr.setSession(s);world.visible=!(myRoom&&mode=='immersive-ar');
   }catch(e){note('The headset did not start: '+e.message);}
 }
-$('vr').onclick=()=>enter('immersive-vr');$('ar').onclick=()=>enter('immersive-ar');
-if(navigator.xr){navigator.xr.isSessionSupported('immersive-vr').then(y=>$('vr').hidden=!y).catch(()=>0);navigator.xr.isSessionSupported('immersive-ar').then(y=>$('ar').hidden=!y).catch(()=>0);}
+$('vr').onclick=()=>enter();$('bg').onclick=()=>setRoom(!myRoom);
+if(navigator.xr){navigator.xr.isSessionSupported('immersive-vr').then(y=>$('vr').hidden=!y).catch(()=>0);navigator.xr.isSessionSupported('immersive-ar').then(y=>{camOk=y;$('bg').hidden=!y;setRoom(myRoom);}).catch(()=>0);}
 
 function frame(t,xf){
   for(const s of queue){queue.delete(s);if(M)s.paint();break;}
   if(R.xr.isPresenting&&xf){const vp=xf.getViewerPose(R.xr.getReferenceSpace());if(vp){pose=vp.transform;if(!placed){placed=true;turnTo(0);}
       let ax=0;for(const s of R.xr.getSession().inputSources)if(s.gamepad&&s.gamepad.axes.length>3&&Math.abs(s.gamepad.axes[2])>Math.abs(ax))ax=s.gamepad.axes[2];
-      if(Math.abs(ax)>.7){if(!latch){latch=true;snap(Math.sign(ax));}}else if(Math.abs(ax)<.3)latch=false;}
+      if(Math.abs(ax)>.7){if(!latch){latch=true;snap(Math.sign(ax));}}else if(Math.abs(ax)<.3)latch=false;
+      const a=[...R.xr.getSession().inputSources].some(s=>s.gamepad&&s.gamepad.buttons[4]&&s.gamepad.buttons[4].pressed);if(a&&!aDown&&camOk)setRoom(!myRoom);aDown=a;} // A or X: same switch
     hands.forEach(h=>{const q=h.c.visible?point(h.c):null;h.dot.visible=!!q;h.l.scale.z=q?q.d:2;if(q){h.dot.position.copy(q.p);h.dot.scale.setScalar(q.d*(q.f?.006:.0035));}});
   }else{yaw+=(ty-yaw)*.1;pitch+=(tp-pitch)*.1;cam.rotation.set(rad(pitch),-rad(yaw),0);cam.position.set(-Math.sin(rad(yaw))*back,1.65,HOME+Math.cos(rad(yaw))*back);}
   R.render(scene,cam);
