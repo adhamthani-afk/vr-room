@@ -295,7 +295,7 @@ const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,6
 const PLACES=[['equity','Equity',0],['stats','Statistics',80],['strategies','Strategies',-80],['calendar','Calendar',150],['risk','Risk',-146]];
 // over each screen, in the headset only: buttons that turn you to another screen
 // the last one opens the choice of background
-const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{if(desk){btn(g,zone,740,20,400,80,'Boards around me',()=>setDesk(false),false);btn(g,zone,1180,20,300,80,'Background',()=>openPicker(ringDeg),false);return;}PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Desk',()=>setDesk(true),false);btn(g,zone,1930,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{if(desk){btn(g,zone,470,20,400,80,'Boards around me',()=>setDesk(false),false);btn(g,zone,900,20,260,80,'Smaller',()=>resize(-1),false);btn(g,zone,1190,20,260,80,'Bigger',()=>resize(1),false);btn(g,zone,1480,20,300,80,'Background',()=>openPicker(ringDeg),false);return;}PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Desk',()=>setDesk(true),false);btn(g,zone,1930,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 const picker=new Screen(0,52,1720,900,drawPicker,{r:3.5,high:1.75,y:2.2,fixed:true});picker.on=false;const paint0=picker.paint;picker.paint=function(){paint0.call(this);this.mesh.visible=this.on;};
 (async()=>{try{const x=await box(o=>o.get('photo'));if(x)await takePhoto(x);}catch(e){}queue.add(picker);setPlace(savedPlace);})();
@@ -309,23 +309,29 @@ const front=()=>{const a=pose?wrap((headYaw()-rig.rotation.y)*180/Math.PI):0;ret
 function slideTo(id){ if(desk)return; const p=PLACES.find(q=>q[0]==id);ringTo=ringDeg+wrap(front()-p[2]-ringDeg); }
 
 // ==== desk layout: two rows of three monitors on a curved desk, like a PC with several screens ====
-const DR=3.2, DZ=1, MH=.78, GAP=.035, deskG=new THREE.Group();deskG.visible=false;ring.add(deskG); // radius of the row of monitors, its centre behind you, monitor height
+const SIZES=[.78,1,1.2,1.4], GAP=.035, FAR=2.2, LOW=.92; // monitor heights in metres to choose from, gap, distance to the middle one, lowest edge
+let sizeNo=1;try{const q=localStorage.getItem('vrroom-size');if(q!==null&&SIZES[+q])sizeNo=+q;}catch(e){}
+let MH=SIZES[sizeNo], DR=4.05*MH, DZ=DR-FAR; // height, radius of the curve (bigger screens = flatter curve, so the outer ones never end up beside you), its centre
+const deskG=new THREE.Group();deskG.visible=false;ring.add(deskG);
+function resize(step){ const n=Math.max(0,Math.min(SIZES.length-1,sizeNo+step));if(n==sizeNo)return;sizeNo=n;MH=SIZES[n];DR=4.05*MH;DZ=DR-FAR;try{localStorage.setItem('vrroom-size',n);}catch(e){}
+  deskG.traverse(o=>{if(o.geometry)o.geometry.dispose();});deskG.clear();for(const k in S)S[k].deskGeo.dispose();const at=ringDeg;deskParts();setDesk(true);ringDeg=ringTo=at; }
 const DESK={stats:[-1,1],equity:[0,1],calendar:[1,1],strategies:[-1,0],trades:[0,0],risk:[1,0]}, DORDER=Object.keys(DESK);
 function deskParts(){
   const arc=k=>MH*S[k].w/S[k].h/DR, dark=new THREE.MeshBasicMaterial({color:lin('#08080a'),side:THREE.BackSide}),metal=new THREE.MeshStandardMaterial({color:lin('#2b2b2f'),roughness:.4,metalness:.3});
   const shell=(r,h,a,len)=>new THREE.CylinderGeometry(r,r,h,48,1,true,Math.PI-a-len/2,len);
-  for(const k of DORDER){const [c,row]=DESK[k],len=arc(k),a=c*(arc('equity')/2+GAP/DR+len/2),y=.88+MH/2+row*(MH+GAP),b=new THREE.Mesh(shell(DR+.012,MH+.026,a,len+.026/DR),dark);
-    S[k].ringGeo=S[k].mesh.geometry;S[k].deskGeo=shell(DR,MH,a,len);S[k].spot={a,y,x:DR*Math.sin(a),z:DZ-DR*Math.cos(a),wide:MH*S[k].w/S[k].h};b.position.set(0,y,DZ);deskG.add(b);
-    if(!row){const r=DR+.07,x=r*Math.sin(a),z=DZ-r*Math.cos(a),post=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,1.5,20),metal),foot=new THREE.Mesh(new THREE.CylinderGeometry(.16,.17,.016,40),metal);post.position.set(x,1.5,z);foot.position.set(x,.768,z);deskG.add(post,foot);}}
-  const sh=new THREE.Shape(),A=.98,ro=DR+.3,ri=1.95;sh.absarc(0,0,ro,Math.PI/2-A,Math.PI/2+A,false);sh.absarc(0,0,ri,Math.PI/2+A,Math.PI/2-A,true);
+  for(const k of DORDER){const [c,row]=DESK[k],len=arc(k),a=c*(arc('equity')/2+GAP/DR+len/2),y=LOW+MH/2+row*(MH+GAP),b=new THREE.Mesh(shell(DR+.012,MH+.026,a,len+.026/DR),dark);
+    S[k].ringGeo=S[k].ringGeo||S[k].mesh.geometry;S[k].deskGeo=shell(DR,MH,a,len);S[k].spot={a,y,x:DR*Math.sin(a),z:DZ-DR*Math.cos(a),wide:MH*S[k].w/S[k].h};b.position.set(0,y,DZ);deskG.add(b);
+    if(!row){const r=DR+.07,x=r*Math.sin(a),z=DZ-r*Math.cos(a),post=new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,MH*1.6,20),metal),foot=new THREE.Mesh(new THREE.CylinderGeometry(.16,.17,.016,40),metal);post.position.set(x,.76+MH*.8,z);foot.position.set(x,.768,z);deskG.add(post,foot);}}
+  const sh=new THREE.Shape(),A=.98,ro=DR+.3,ri=DR-1.25;sh.absarc(0,0,ro,Math.PI/2-A,Math.PI/2+A,false);sh.absarc(0,0,ri,Math.PI/2+A,Math.PI/2-A,true);
   const wood=woodT.clone();wood.wrapS=wood.wrapT=THREE.RepeatWrapping;wood.repeat.set(.7,.7);wood.rotation=Math.PI/2;wood.needsUpdate=true;
   const top=new THREE.Mesh(new THREE.ExtrudeGeometry(sh,{depth:.04,bevelEnabled:true,bevelSize:.006,bevelThickness:.006,bevelSegments:2,curveSegments:64}),new THREE.MeshStandardMaterial({map:wood,roughness:.45}));top.rotation.x=-Math.PI/2;top.position.set(0,.714,DZ);deskG.add(top);
-  [-.8,-.27,.27,.8].forEach(a=>{const r=2.75,m=new THREE.Mesh(new THREE.BoxGeometry(.06,.71,.9),metal);m.position.set(r*Math.sin(a),.355,DZ-r*Math.cos(a));m.rotation.y=-a;deskG.add(m);});
+  [-.8,-.27,.27,.8].forEach(a=>{const r=DR-.45,m=new THREE.Mesh(new THREE.BoxGeometry(.06,.71,.9),metal);m.position.set(r*Math.sin(a),.355,DZ-r*Math.cos(a));m.rotation.y=-a;deskG.add(m);});
   const fl=new THREE.Shape();fl.absarc(0,0,ro+.25,Math.PI/2-A-.08,Math.PI/2+A+.08,false);fl.absarc(0,0,ri-.2,Math.PI/2+A+.08,Math.PI/2-A-.08,true);
   const shade=new THREE.Mesh(new THREE.ShapeGeometry(fl,48),new THREE.MeshBasicMaterial({color:'#000000',transparent:true,opacity:.32,depthWrite:false}));shade.rotation.x=-Math.PI/2;shade.position.set(0,.007,DZ);deskG.add(shade);
 }
 function showTabs(on=R.xr.isPresenting){ tabs.forEach((s,i)=>{const w=on&&(!desk||i==0);if(w)s.paint();s.mesh.visible=w;}); }
 function setDesk(on){
+  const m=tabs[0].mesh;m.scale.setScalar(on?.45:1);m.position.y=on?.86:3.5; // on the desk the buttons lie in front of the screens
   if(!S.equity.deskGeo)deskParts();desk=on;try{localStorage.setItem('vrroom-layout',on?'desk':'ring');}catch(e){}
   for(const k in S){const s=S[k];s.mesh.geometry=on?s.deskGeo:s.ringGeo;s.mesh.position.set(0,on?s.spot.y:2.3,on?DZ:0);if(s.deskOnly&&!on)s.mesh.visible=false;}
   deskG.visible=on;tableG.visible=!on&&!!M;ringDeg=ringTo=0;ring.rotation.y=0;picker.on=false;picker.mesh.visible=false;picker.mesh.scale.setScalar(on?.5:1);picker.mesh.position.y=on?EYE+.1:2.2;
@@ -371,9 +377,10 @@ const nav=$('nav');[['all','All screens'],...PLACES.map(p=>[p[0],p[1]]),['trades
 const press=v=>[...nav.children].forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==v));
 function go(v,jump){if(desk)return goDesk(v,jump);if(!VIEWS[v])v='equity';picker.on=false;picker.mesh.visible=false;view=v;ty=VIEWS[v][0];while(ty-yaw>180)ty-=360;while(ty-yaw<-180)ty+=360;tp=VIEWS[v][1];zoom=innerWidth<innerHeight&&VIEWS[v][2]||1;if(jump||calm){yaw=ty;pitch=tp;}press(v);size();}
 function goDesk(v,jump){ // all six, or one of them close up
-  if(!S[v])v='all';view=v;zoom=1;picker.on=false;picker.mesh.visible=false;const p=v=='all'?{x:0,y:EYE,z:-2}:S[v].spot,d=Math.hypot(p.x,p.z-HOME);ty=Math.atan2(p.x,HOME-p.z)*180/Math.PI;tp=Math.atan2(p.y-EYE,d)*180/Math.PI-(v=='all'?1:0);if(jump||calm){yaw=ty;pitch=tp;}press(v);size(); }
+  if(!S[v])v='all';view=v;zoom=1;picker.on=false;picker.mesh.visible=false;const p=v=='all'?{x:0,y:LOW+MH-.12,z:-3.5}:S[v].spot,d=Math.hypot(p.x,p.z-HOME);ty=Math.atan2(p.x,HOME-p.z)*180/Math.PI;tp=Math.atan2(p.y-EYE,d)*180/Math.PI;if(jump||calm){yaw=ty;pitch=tp;}press(v);size(); }
+const fitDesk=hf=>{const p=S.stats.spot,a=Math.abs(p.a)+p.wide/2/DR;return Math.max(0,DR*Math.sin(a)*1.04/Math.tan(rad(hf/2))+(DZ-DR*Math.cos(a))-HOME);}; // how far back to stand to see the whole row
 const deskFov=()=>{const p=S[view]&&S[view].spot;return p?2*Math.atan(p.wide*.54/Math.hypot(p.x,p.z-HOME)):0;};
-function size(){if(R.xr.isPresenting)return;const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;back=desk?(view=='all'?(w<h?3.6:1.75):0):w<h&&view!='trades'?2.5:0;const hf=(desk&&view!='all'&&deskFov()||rad(w<h?56:84))/zoom;cam.fov=Math.min(96,2*Math.atan(Math.tan(hf/2)/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
+function size(){if(R.xr.isPresenting)return;const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;back=desk?(view=='all'?fitDesk(w<h?56:84):0):w<h&&view!='trades'?2.5:0;const hf=(desk&&view!='all'&&deskFov()||rad(w<h?56:84))/zoom;cam.fov=Math.min(96,2*Math.atan(Math.tan(hf/2)/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
 addEventListener('resize',size);
 const ps=new Map();let moved=0,pinch=0,flick=null;const aim=e=>{ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam);return M?hitRay():null;};
 cv.addEventListener('pointerdown',e=>{try{cv.setPointerCapture(e.pointerId);}catch(x){}ps.set(e.pointerId,[e.clientX,e.clientY]);if(ps.size==1){moved=0;flick={x:e.clientX,y:e.clientY,t:performance.now(),yaw:ty};}else flick=null;pinch=0;});
