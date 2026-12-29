@@ -21,7 +21,7 @@ const b64 = s => Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function makeKeys(code){
   const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(code),'PBKDF2',false,['deriveBits']);
   const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:b64(CONFIG.salt),iterations:CONFIG.iter},base,512);
-  return {aes:await crypto.subtle.importKey('raw',bits.slice(0,32),'AES-CBC',false,['decrypt']),
+  return {bits,aes:await crypto.subtle.importKey('raw',bits.slice(0,32),'AES-CBC',false,['decrypt']),
           mac:await crypto.subtle.importKey('raw',bits.slice(32),{name:'HMAC',hash:'SHA-256'},false,['verify'])};
 }
 async function unlock(name,text,k){
@@ -313,6 +313,37 @@ const plate=new Card(560,110,.3,tblG,(g,w,h,zone)=>{btn(g,zone,10,16,262,78,'Mov
 const guide=new Card(1400,640,.95,rig,(g,w,h,zone)=>{rr(g,0,0,w,h,56,'#160c22');txt(g,'Show my table',70,110,F(700,68),INK);
   ['1. Put the controller (or your fingertips) on the','    table, at one corner of the part you want to see.','2. Hold the trigger (or pinch) and move to the','    opposite corner.','3. Let go.'].forEach((r,i)=>txt(g,r,70,200+i*62,F(500,48),i%2&&i<4?SOFT:INK));btn(g,zone,w-370,h-140,300,96,'Cancel',()=>endAsk());});
 const worldOn=()=>!(R.xr.isPresenting&&arNow&&(myRoom||TBL.ask));let arNow=false;
+// ==== the laptop's screen: a live picture sent straight from the laptop (share.html there), view only; it hangs in front of you ====
+const LAP={on:false,k:1,yaw:0,y:1.3,eye:null,link:null,pc:null,n:'',id:'',vid:null,tex:null,say:'',wait:0,gen:0},LW=[1.1,1.5,2,2.6],LD=1.35;
+try{const q=+localStorage.getItem('vrroom-laptop');if(LW[q]&&localStorage.getItem('vrroom-laptop')!==null)LAP.k=q;}catch(e){}
+const lapG=new THREE.Group();lapG.visible=false;rig.add(lapG);lapG.rotation.order='YXZ';
+const lapView=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({color:'#ffffff'}));lapView.visible=false;lapView.userData.screen={at:()=>null};lapG.add(lapView);
+const lapMove=()=>0; // held, not clicked: the screen follows the pointer
+const lapBar=new Card(1500,130,.9,lapG,(g,w,h,zone)=>{btn(g,zone,10,15,420,100,'Hold to move',lapMove,false);btn(g,zone,450,15,330,100,'Smaller',()=>lapSize(-1),false);btn(g,zone,800,15,330,100,'Bigger',()=>lapSize(1),false);btn(g,zone,1150,15,330,100,'Close',laptop,false);});
+const lapNote=new Card(1400,788,1.3,lapG,(g,w,h)=>{rr(g,0,0,w,h,56,'#160c22');txt(g,'Laptop screen',70,130,F(700,76),INK);LAP.say.split('\n').forEach((r,i)=>txt(g,r,70,250+i*76,F(500,52),i?SOFT:WARM));});
+const HOWTO='Waiting for your laptop\nOn the laptop:\n1. Open "Share screen to VR" on the desktop.\n2. Press Share my screen.\n3. Choose the entire screen.\nIt then shows here by itself.';
+function lapTell(s){LAP.say=s;if(LAP.on){lapNote.paint();lapNote.mesh.visible=!LAP.tex;}}
+function layLap(){const a=LAP.vid&&LAP.vid.videoWidth?LAP.vid.videoHeight/LAP.vid.videoWidth:9/16,w=LW[LAP.k],h=LAP.tex?w*a:1.3*788/1400,e=LAP.eye;lapView.scale.set(w,w*a,1);lapBar.mesh.position.set(0,h/2+.07,.01);
+  lapG.position.set(e.x+Math.sin(LAP.yaw)*LD,LAP.y,e.z-Math.cos(LAP.yaw)*LD);lapG.rotation.set(Math.atan2(LAP.y-e.y,LD),-LAP.yaw,0);}
+function lapSize(n){LAP.k=Math.max(0,Math.min(LW.length-1,LAP.k+n));try{localStorage.setItem('vrroom-laptop',LAP.k);}catch(e){}layLap();}
+function laptop(){if(LAP.on){lapOff();showTabs();return;}if(!pose||CONFIG.demo)return;const p=pose.position;LAP.on=true;LAP.eye={x:p.x,y:p.y,z:p.z};LAP.yaw=headLocal();LAP.y=p.y+.14;layLap();lapBar.paint();lapBar.mesh.visible=true;lapTell('Connecting');showTabs();lapFind();}
+function lapEnd(){if(LAP.pc){const p=LAP.pc;LAP.pc=null;p.close();}if(LAP.vid){LAP.vid.srcObject=null;LAP.vid=null;}if(LAP.tex){lapView.material.map=null;LAP.tex.dispose();LAP.tex=null;}lapView.visible=false;}
+function lapOff(){LAP.gen++;LAP.on=false;clearTimeout(LAP.wait);lapEnd();const l=LAP.link;LAP.link=null;if(l)l.send({t:'leave'}).catch(()=>0).then(()=>setTimeout(()=>l.close(),300));lapBar.mesh.visible=lapNote.mesh.visible=false;}
+async function lapFind(){const gen=++LAP.gen;LAP.n=crypto.randomUUID();
+  try{const l=await roomLink(keys.bits,false,lapHear);if(gen!=LAP.gen){l.close();return;}LAP.link=l;await lapAsk();}catch(e){if(gen==LAP.gen)lapTell('No connection\nThe helper service did not answer.\nPress Close, then Laptop to try again.');}}
+async function lapAsk(){const l=LAP.link;if(!l)return;clearTimeout(LAP.wait);LAP.wait=setTimeout(()=>{if(LAP.link==l&&!LAP.pc){lapTell(HOWTO);lapAsk().catch(()=>0);}},5000);await l.send({t:'ask',n:LAP.n});} // asks again every 5 s until the laptop answers
+async function lapHear(o){const gen=LAP.gen;try{
+  if(!LAP.on)return;if(o.t=='bye'){lapEnd();layLap();lapTell(HOWTO);LAP.n=crypto.randomUUID();clearTimeout(LAP.wait);LAP.wait=setTimeout(()=>lapAsk().catch(()=>0),4000);}
+  else if(o.t=='offer'){if(LAP.pc&&LAP.id==o.id)return;lapEnd();const pc=peer();LAP.pc=pc;LAP.id=o.id;clearTimeout(LAP.wait);
+    LAP.wait=setTimeout(()=>{if(LAP.pc==pc&&!LAP.tex)lapTell('The laptop answered, but its picture\ndoes not arrive. The headset and the laptop\nmust be on the same Wi-Fi.');},15000);
+    pc.ontrack=e=>{const v=document.createElement('video');v.muted=v.playsInline=v.autoplay=true;v.srcObject=new MediaStream([e.track]);LAP.vid=v;v.onresize=()=>{if(LAP.vid==v)layLap();};
+      v.onloadeddata=()=>{if(LAP.vid!=v)return;const x=new THREE.VideoTexture(v);x.encoding=THREE.sRGBEncoding;x.anisotropy=R.capabilities.getMaxAnisotropy();LAP.tex=x;lapView.material.map=x;lapView.material.needsUpdate=true;lapView.visible=true;lapNote.mesh.visible=false;layLap();};v.play().catch(()=>0);};
+    pc.onconnectionstatechange=()=>{if(LAP.pc==pc&&pc.connectionState=='failed'){const had=!!LAP.tex;lapEnd();layLap();lapTell(had?'Connection lost, trying again':'The laptop answered, but its picture\ndoes not arrive. The headset and the laptop\nmust be on the same Wi-Fi.');LAP.n=crypto.randomUUID();if(had)lapAsk().catch(()=>0);}};
+    await pc.setRemoteDescription({type:'offer',sdp:o.sdp});await pc.setLocalDescription(await pc.createAnswer());await gathered(pc);for(let i=0;i<4&&LAP.pc==pc&&gen==LAP.gen&&pc.connectionState!='connected';i++){await LAP.link.send({t:'answer',id:o.id,sdp:pc.localDescription.sdp});await new Promise(r=>setTimeout(r,2500));}}
+  }catch(e){if(gen==LAP.gen)lapTell('Could not connect\n'+e.message);}}
+function lapFrame(){lapG.visible=LAP.on&&!TBL.ask&&!picker.on;for(const h of hands)if(h.lap){const a=rayAngles(h.c);LAP.yaw=h.lap.yaw+wrap((a.yaw-h.lap.a.yaw)*180/Math.PI)*Math.PI/180;LAP.y=Math.max(.6,Math.min(3,h.lap.y+(a.up-h.lap.a.up)*LD));layLap();}}
+const rayAngles=c=>{const d=new THREE.Vector3(0,0,-1).applyQuaternion(c.quaternion);return {yaw:Math.atan2(d.x,-d.z),up:Math.atan2(d.y,Math.hypot(d.x,d.z))};};
+
 function layTable(){tblSize.set(TBL.w+.1,TBL.d+.1);hole.scale.set(tblSize.x,tblSize.y,1);rim.scale.copy(hole.scale);plate.mesh.position.set(0,.03,-tblSize.y/2-.05);}
 function showTable(){const y=R.xr.isPresenting&&arNow&&TBL.ready&&TBL.on&&!TBL.ask;tblG.visible=hole.visible=plate.mesh.visible=y;rim.visible=false;if(y){layTable();plate.paint();}}
 function myTable(){if(!arNow)return;if(TBL.ready){TBL.on=!TBL.on;saveTbl();showTable();showTabs();}else askTable();}
@@ -336,7 +367,7 @@ function recallTable(ses){TBL.ready=false;TBL.anchor=null;if(TBL.id&&ses.restore
 
 // over each screen, in the headset only: buttons that turn you to another screen
 // the last one opens the choice of background
-const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*278,20,262,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1400,20,262,80,'Desk',()=>setDesk(true),false);btn(g,zone,1678,20,262,80,'Background',()=>openPicker(p[2]+ringDeg),false);if(arNow)btn(g,zone,1956,20,262,80,'My table',myTable,TBL.ready&&TBL.on);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,8+i*248,20,236,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1248,20,236,80,'Desk',()=>setDesk(true),false);btn(g,zone,1496,20,236,80,'Background',()=>openPicker(p[2]+ringDeg),false);if(arNow)btn(g,zone,1744,20,236,80,'My table',myTable,TBL.ready&&TBL.on);if(!CONFIG.demo)btn(g,zone,1992,20,236,80,'Laptop',laptop,LAP.on);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 const picker=new Screen(0,52,1720,900,drawPicker,{r:3.5,high:1.75,y:2.2,fixed:true});picker.on=false;const paint0=picker.paint;picker.paint=function(){paint0.call(this);this.mesh.visible=this.on;};
 (async()=>{try{const x=await box(o=>o.get('photo'));if(x)await takePhoto(x);}catch(e){}queue.add(picker);setPlace(savedPlace);})();
@@ -371,7 +402,7 @@ function deskParts(){
   const shade=new THREE.Mesh(new THREE.ShapeGeometry(fl,48),new THREE.MeshBasicMaterial({color:'#000000',transparent:true,opacity:.32,depthWrite:false}));shade.rotation.x=-Math.PI/2;shade.position.set(0,.007,DZ);deskG.add(shade);
 }
 // the desk's own buttons, on the desk in front of the screens (headset only; the page has the same ones at the top)
-const bar=new Screen(0,88.56,2460,170,(g,w,h,zone)=>{let x=60;[['Bigger',340,()=>resize(1),sizeNo<SIZES.length-1],['Smaller',340,()=>resize(-1),sizeNo>0],['Background',450,()=>openPicker(ringDeg),true],['Boards around me',630,()=>setDesk(false),true],['My table',400,myTable,arNow]].forEach(b=>{g.globalAlpha=b[3]?1:.45;btn(g,zone,x,25,b[1],120,b[0],b[2]);g.globalAlpha=1;x+=b[1]+40;});},{r:1.5,high:.16,y:.87});
+const bar=new Screen(0,101.9,2830,170,(g,w,h,zone)=>{let x=60;[['Bigger',340,()=>resize(1),sizeNo<SIZES.length-1],['Smaller',340,()=>resize(-1),sizeNo>0],['Background',450,()=>openPicker(ringDeg),true],['Boards around me',630,()=>setDesk(false),true],['My table',400,myTable,arNow],['Laptop',330,laptop,!CONFIG.demo]].forEach(b=>{g.globalAlpha=b[3]?1:.45;btn(g,zone,x,25,b[1],120,b[0],b[2]);g.globalAlpha=1;x+=b[1]+40;});},{r:1.5,high:.16,y:.87});
 function showTabs(on=R.xr.isPresenting){ [...tabs,bar].forEach(s=>{const w=on&&(s==bar)==desk;if(w)s.paint();s.mesh.visible=w;}); }
 function setDesk(on,stay){
   if(!S.equity.deskGeo)deskParts();desk=on;try{localStorage.setItem('vrroom-layout',on?'desk':'ring');}catch(e){}
@@ -408,9 +439,9 @@ function pick(id){
 
 // ==== pointing: finger, mouse, controllers and hands all go through here ====
 const ray=new THREE.Raycaster();
-function hitRay(){ const L=(TBL.ask?[guide.mesh]:[plate.mesh,picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),bar.mesh,...(desk?[]:cols)]).filter(m=>m.visible); if(card&&!desk&&!TBL.ask)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
+function hitRay(){ const L=(TBL.ask?[guide.mesh]:[...(lapG.visible?[lapView,lapBar.mesh,lapNote.mesh]:[]),plate.mesh,picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),bar.mesh,...(desk?[]:cols)]).filter(m=>m.visible); if(card&&!desk&&!TBL.ask)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
   if(h.object===card)return {p:h.point,d:h.distance}; if(h.object.userData.id)return {p:h.point,d:h.distance,f:()=>pick(h.object.userData.id)};
-  const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f,table:h.object==plate.mesh}; }
+  const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f,table:h.object==plate.mesh,lap:h.object.parent==lapG}; }
 
 // ==== flat view: phone, laptop, headset browser window ====
 const HOME=.3,VIEWS={equity:[0,3],strategies:[-80,6,1.25],stats:[80,6,1.25],calendar:[150,6,1.25],risk:[-146,6,1.4],trades:[0,-15,.9]};
@@ -436,25 +467,27 @@ cv.addEventListener('keydown',e=>{const k={ArrowLeft:[-8,0],ArrowRight:[8,0],Arr
 // ==== headset ====
 let pose=null,placed=false,latch=false,aDown=false;
 const hands=[0,1].map(i=>{const c=R.xr.getController(i),l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:lin(WARM),transparent:true,opacity:.7})),dot=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true}));
-  dot.visible=false;dot.renderOrder=l.renderOrder=13;c.add(l);rig.add(c);scene.add(dot);const me={c,l,dot,grab:null,from:null,yaw:0};
-  c.addEventListener('selectstart',()=>{if(TBL.ask){const h=point(c);if(!(h&&h.f)&&!hands.some(x=>x.from)){me.yaw=headLocal();me.from=c.position.clone();}return;}if(!held&&!overTable(c))me.grab={a:aimDeg(c),ring:ringDeg,drag:false,by:0};});
+  dot.visible=false;dot.renderOrder=l.renderOrder=13;c.add(l);rig.add(c);scene.add(dot);const me={c,l,dot,grab:null,from:null,yaw:0,lap:null};
+  c.addEventListener('selectstart',()=>{if(TBL.ask){const h=point(c);if(!(h&&h.f)&&!hands.some(x=>x.from)){me.yaw=headLocal();me.from=c.position.clone();}return;}const on=point(c);if(on&&on.lap){if(on.f==lapMove)me.lap={a:rayAngles(c),yaw:LAP.yaw,y:LAP.y};return;}if(!held&&!overTable(c))me.grab={a:aimDeg(c),ring:ringDeg,drag:false,by:0};});
   c.addEventListener('select',()=>{if(me.from||me.grab&&me.grab.drag)return;const h=point(c);if(h&&h.f&&(h.table||!overTable(c)))h.f();}); // a drag is not a click
-  c.addEventListener('selectend',()=>{if(me.from){const a=me.from;me.from=null;spanTable(a,c.position,me.yaw,true);me.grab=null;return;}const g=me.grab;me.grab=null;if(!g||!g.drag)return;held=false;if(desk){ringTo=ringDeg;return;}const was=nearest(front()-g.ring),now=nearest(front()-ringDeg);slideTo((now==was&&Math.abs(g.by)>8?beside(was,g.by<0?1:-1):now)[0]);});
+  c.addEventListener('selectend',()=>{me.lap=null;if(me.from){const a=me.from;me.from=null;spanTable(a,c.position,me.yaw,true);me.grab=null;return;}const g=me.grab;me.grab=null;if(!g||!g.drag)return;held=false;if(desk){ringTo=ringDeg;return;}const was=nearest(front()-g.ring),now=nearest(front()-ringDeg);slideTo((now==was&&Math.abs(g.by)>8?beside(was,g.by<0?1:-1):now)[0]);});
   return me;});
 function aimDeg(c){ // where the pointer meets the wall of boards, in degrees to the right
   c.updateWorldMatrix(true,false);const o=new THREE.Vector3().setFromMatrixPosition(c.matrixWorld),d=new THREE.Vector3(0,0,-1).transformDirection(c.matrixWorld),a=d.x*d.x+d.z*d.z,b=o.x*d.x+o.z*d.z,k=(-b+Math.sqrt(Math.max(0,b*b-a*(o.x*o.x+o.z*o.z-18.5))))/Math.max(a,1e-3);return Math.atan2(o.x+d.x*k,-(o.z+d.z*k))*180/Math.PI; }
 function point(c){c.updateWorldMatrix(true,false);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);return M?hitRay():null;}
+const open_=u=>window.open(u,'_blank','noopener');
 const headLocal=()=>headYaw();
 const headYaw=()=>{const q=pose.orientation,f=new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(q.x,q.y,q.z,q.w));return Math.atan2(f.x,-f.z);}; // right = positive
 function turnTo(deg){ // stand in the middle, facing that screen
   if(!pose)return;const a=headYaw()-rad(deg),p=pose.position;rig.rotation.y=a;rig.position.set(-(p.x*Math.cos(a)+p.z*Math.sin(a)),0,HOME-(-p.x*Math.sin(a)+p.z*Math.cos(a)));rig.updateMatrixWorld(true);}
 async function enter(mode=camOk?'immersive-ar':'immersive-vr'){
   try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking','anchors']});placed=false;
-    s.addEventListener('end',()=>{arNow=TBL.ask=TBL.ready=TBL.make=false;TBL.anchor=null;guide.mesh.visible=false;ring.visible=true;tableG.visible=!desk&&!!M;hands.forEach(h=>h.from=null);showTable();world.visible=true;showTabs(false);picker.on=false;picker.mesh.visible=false;hands.forEach(h=>h.dot.visible=false);pose=null;held=false;hands.forEach(h=>h.grab=null);ringDeg=ringTo=0;ring.rotation.y=0;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
+    s.addEventListener('end',()=>{arNow=TBL.ask=TBL.ready=TBL.make=false;TBL.anchor=null;guide.mesh.visible=false;ring.visible=true;tableG.visible=!desk&&!!M;hands.forEach(h=>h.from=h.lap=null);if(LAP.on)lapOff();lapG.visible=false;showTable();world.visible=true;showTabs(false);picker.on=false;picker.mesh.visible=false;hands.forEach(h=>h.dot.visible=false);pose=null;held=false;hands.forEach(h=>h.grab=null);ringDeg=ringTo=0;ring.rotation.y=0;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
     await R.xr.setSession(s);arNow=mode=='immersive-ar'&&s.environmentBlendMode!='opaque';recallTable(s);showTabs(true);picker.on=false;picker.mesh.visible=false;world.visible=worldOn();
   }catch(e){note('The headset did not start: '+e.message);}
 }
 $('vr').onclick=()=>enter();$('big').onclick=()=>resize(1);$('small').onclick=()=>resize(-1);$('lay').onclick=()=>setDesk(!desk);$('bg').onclick=()=>openPicker(ty);
+$('share').hidden=!!CONFIG.demo||/Android|iPhone|iPad|Quest/i.test(navigator.userAgent)||!(navigator.mediaDevices&&navigator.mediaDevices.getDisplayMedia);$('share').onclick=()=>open_('share.html');
 if(navigator.xr){navigator.xr.isSessionSupported('immersive-vr').then(y=>$('vr').hidden=!y).catch(()=>0);navigator.xr.isSessionSupported('immersive-ar').then(y=>{camOk=y;setRoom(myRoom);}).catch(()=>0);}
 
 function frame(t,xf){
@@ -464,7 +497,7 @@ function frame(t,xf){
       if(Math.abs(ax)>.7){if(!latch){latch=true;if(desk)ringTo-=Math.sign(ax)*40;else slideTo(beside(nearest(front()-ringTo),Math.sign(ax))[0]);}}else if(Math.abs(ax)<.3)latch=false;
       const a=[...R.xr.getSession().inputSources].some(s=>s.gamepad&&s.gamepad.buttons[4]&&s.gamepad.buttons[4].pressed);if(a&&!aDown&&camOk)setRoom(!myRoom);aDown=a;} // A or X: same switch
     for(const h of hands)if(h.grab){const g=h.grab,by=wrap(aimDeg(h.c)-g.a);if(!g.drag&&Math.abs(by)>5&&!held)g.drag=held=true;if(g.drag){g.by=by;ringDeg=ringTo=g.ring+by*1.4;}}
-    keepTable(xf);if(!held)ringDeg+=(ringTo-ringDeg)*(calm?1:.14);ring.rotation.y=-rad(ringDeg);
+    keepTable(xf);lapFrame();if(!held)ringDeg+=(ringTo-ringDeg)*(calm?1:.14);ring.rotation.y=-rad(ringDeg);
     hands.forEach(h=>{let q=h.c.visible?point(h.c):null;const typing=overTable(h.c)&&!(q&&q.table);if(typing)q=null;h.l.visible=!typing;h.dot.visible=!!q;h.l.scale.z=q?q.d:2;if(q){h.dot.position.copy(q.p);h.dot.scale.setScalar(q.d*(q.f?.006:.0035));}});
   }else{yaw+=(ty-yaw)*.1;pitch+=(tp-pitch)*.1;cam.rotation.set(rad(pitch),-rad(yaw),0);cam.position.set(-Math.sin(rad(yaw))*back,1.65,HOME+Math.cos(rad(yaw))*back);}
   R.render(scene,cam);
