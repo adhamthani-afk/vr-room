@@ -160,7 +160,7 @@ async function setPlace(id){
 // headset has it, and the photo simply covers the camera picture, so switching is instant ====
 let camOk=false, myRoom=false, savedPlace='night'; try{myRoom=localStorage.getItem('vrroom-bg')=='room';savedPlace=localStorage.getItem('vrroom-place')||'night';}catch(e){}
 const saveBg=()=>{try{localStorage.setItem('vrroom-bg',myRoom?'room':'photo');localStorage.setItem('vrroom-place',savedPlace);}catch(e){}};
-function setRoom(on){ myRoom=on;saveBg();world.visible=!(on&&R.xr.isPresenting);queue.add(picker);if(!on)setPlace(savedPlace); }
+function setRoom(on){ myRoom=on;saveBg();world.visible=worldOn();queue.add(picker);if(!on)setPlace(savedPlace); }
 function choose(id){ savedPlace=id;setRoom(false); }
 const thumbs={};PLACE.forEach(p=>{const i=new Image();i.onload=()=>{thumbs[p[0]]=i;queue.add(picker);};i.src='bg-'+p[0]+'-s.jpg';});
 function openPicker(deg){ picker.on=!picker.on;picker.mesh.rotation.y=-rad(deg);picker.paint();picker.mesh.visible=picker.on; }
@@ -293,9 +293,50 @@ function drawTrades(g,w,h){
 }
 const S={equity:new Screen(0,78,2560,896,drawEquity),strategies:new Screen(-80,62,2048,896,drawStrategies),stats:new Screen(80,62,2048,896,drawStats),calendar:new Screen(150,62,2048,896,drawCalendar),risk:new Screen(-146,52,1720,896,drawRisk),trades:new Screen(0,78,2560,896,drawTrades)};S.trades.deskOnly=true;
 const PLACES=[['equity','Equity',0],['stats','Statistics',80],['strategies','Strategies',-80],['calendar','Calendar',150],['risk','Risk',-146]];
+// ==== a window onto your real table: a soft-edged patch where the room is wiped away, so the headset's cameras show
+// the keyboard and mouse. It hangs on the rig (real-world coordinates) and an anchor keeps it on the table, also next time ====
+const TBL={w:.9,d:.45,id:'',on:true,ready:false,ask:false,make:false,anchor:null},tblSize=new THREE.Vector2(1,.55);
+try{const q=JSON.parse(localStorage.getItem('vrroom-table')||'null');if(q&&q.w>0&&q.d>0){TBL.w=q.w;TBL.d=q.d;TBL.id=q.id||'';TBL.on=q.on!==false;}}catch(e){}
+const saveTbl=()=>{try{localStorage.setItem('vrroom-table',JSON.stringify({w:TBL.w,d:TBL.d,id:TBL.id,on:TBL.on}));}catch(e){}};
+const tblG=new THREE.Group();tblG.visible=false;rig.add(tblG);
+const sheet=(shade,o)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.ShaderMaterial(Object.assign({transparent:true,depthTest:false,depthWrite:false,side:THREE.DoubleSide,uniforms:{size:{value:tblSize}},
+  vertexShader:'varying vec2 u;void main(){u=uv-.5;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:'uniform vec2 size;varying vec2 u;void main(){vec2 q=abs(u*size)-size*.5+.07;float d=length(max(q,0.))+min(max(q.x,q.y),0.)-.07;'+shade+'}'},o)));m.rotation.x=-Math.PI/2;m.renderOrder=10;m.frustumCulled=false;tblG.add(m);return m;};
+const hole=sheet('gl_FragColor=vec4(0.,0.,0.,1.-smoothstep(-.05,0.,d));',{blending:THREE.CustomBlending,blendEquation:THREE.AddEquation,blendSrc:THREE.ZeroFactor,blendDst:THREE.OneMinusSrcAlphaFactor}); // wipes colour and opacity
+const rim=sheet('float a=smoothstep(-.016,-.012,d)*(1.-smoothstep(-.004,0.,d));gl_FragColor=vec4(1.,.85,.66,a);',{});rim.visible=false;
+class Card{ // a small flat sign with buttons
+  constructor(w,h,wide,parent,draw){this.w=w;this.h=h;this.draw=draw;this.zones=[];this.tex=canvasTex(w,h);this.mesh=new THREE.Mesh(new THREE.PlaneGeometry(wide,wide*h/w),new THREE.MeshBasicMaterial({map:this.tex,transparent:true,depthTest:false,depthWrite:false}));this.mesh.renderOrder=12;this.mesh.visible=false;this.mesh.userData.screen=this;parent.add(this.mesh);}
+  paint(){const g=this.tex.image.getContext('2d');this.zones=[];g.clearRect(0,0,this.w,this.h);this.draw(g,this.w,this.h,(x,y,w,h,f)=>this.zones.push({x,y,w,h,f}));this.tex.needsUpdate=true;}
+  at(uv){const x=uv.x*this.w,y=(1-uv.y)*this.h;return this.zones.find(z=>x>=z.x&&x<=z.x+z.w&&y>=z.y&&y<=z.y+z.h);}
+}
+const plate=new Card(560,110,.3,tblG,(g,w,h,zone)=>{btn(g,zone,10,16,262,78,'Move',askTable,false);btn(g,zone,288,16,262,78,'Hide',myTable,false);});plate.mesh.rotation.x=-.9;
+const guide=new Card(1400,640,.95,rig,(g,w,h,zone)=>{rr(g,0,0,w,h,56,'#160c22');txt(g,'Show my table',70,110,F(700,68),INK);
+  ['1. Put the controller (or your fingertips) on the','    table, at one corner of the part you want to see.','2. Hold the trigger (or pinch) and move to the','    opposite corner.','3. Let go.'].forEach((r,i)=>txt(g,r,70,200+i*62,F(500,48),i%2&&i<4?SOFT:INK));btn(g,zone,w-370,h-140,300,96,'Cancel',()=>endAsk());});
+const worldOn=()=>!(R.xr.isPresenting&&arNow&&(myRoom||TBL.ask));let arNow=false;
+function layTable(){tblSize.set(TBL.w+.1,TBL.d+.1);hole.scale.set(tblSize.x,tblSize.y,1);rim.scale.copy(hole.scale);plate.mesh.position.set(0,.03,-tblSize.y/2-.05);}
+function showTable(){const y=R.xr.isPresenting&&arNow&&TBL.ready&&TBL.on&&!TBL.ask;tblG.visible=hole.visible=plate.mesh.visible=y;rim.visible=false;if(y){layTable();plate.paint();}}
+function myTable(){if(!arNow)return;if(TBL.ready){TBL.on=!TBL.on;saveTbl();showTable();showTabs();}else askTable();}
+function askTable(){ // the room steps aside so you see the real table while you mark it
+  if(!pose||!arNow)return;TBL.ask=true;ring.visible=tableG.visible=false;picker.on=picker.mesh.visible=false;world.visible=worldOn();showTable();
+  const a=headLocal(),p=pose.position;guide.mesh.position.set(p.x+Math.sin(a)*1.2,p.y-.05,p.z-Math.cos(a)*1.2);guide.mesh.rotation.y=-a;guide.paint();guide.mesh.visible=true;}
+function endAsk(){TBL.ask=false;hands.forEach(h=>h.from=null);guide.mesh.visible=false;ring.visible=true;tableG.visible=!desk&&!!M;world.visible=worldOn();showTable();showTabs();}
+function spanTable(a,b,h,done){ // the patch between two touched corners, square to where you look; a single tap gives a usual keyboard and mouse size
+  const x=b.x-a.x,z=b.z-a.z;let w=Math.abs(x*Math.cos(h)+z*Math.sin(h)),d=Math.abs(x*Math.sin(h)-z*Math.cos(h));const tap=w<.15||d<.1;if(tap&&done){w=.9;d=.45;}
+  TBL.w=Math.max(.05,Math.min(2.4,w));TBL.d=Math.max(.05,Math.min(1.4,d));tblG.position.set((a.x+b.x)/2,Math.min(a.y,b.y)-.02,(a.z+b.z)/2);tblG.quaternion.setFromEuler(new THREE.Euler(0,-h,0));layTable();
+  if(done){TBL.ready=TBL.on=true;TBL.make=true;saveTbl();endAsk();}else{tblG.visible=rim.visible=true;hole.visible=plate.mesh.visible=false;}}
+function overTable(c){ // a hand at the keyboard: its pinches are typing, not clicks
+  if(!tblG.visible||TBL.ask)return false;const p=c.position.clone().sub(tblG.position).applyQuaternion(tblG.quaternion.clone().invert());return Math.abs(p.x)<TBL.w/2+.05&&Math.abs(p.z)<TBL.d/2+.05&&p.y>-.1&&p.y<.15;}
+function keepTable(xf){ // every frame: follow the anchor
+  const ref=R.xr.getReferenceSpace(),ses=R.xr.getSession();
+  if(TBL.make){TBL.make=false;const old=TBL.anchor,oldId=TBL.id;TBL.anchor=null;TBL.id='';saveTbl();try{if(old)old.delete();}catch(e){}if(oldId&&ses.deletePersistentAnchor)Promise.resolve(ses.deletePersistentAnchor(oldId)).catch(()=>0);
+    if(xf.createAnchor){const p=tblG.position,q=tblG.quaternion;try{xf.createAnchor(new XRRigidTransform({x:p.x,y:p.y,z:p.z},{x:q.x,y:q.y,z:q.z,w:q.w}),ref).then(async a=>{if(TBL.ask||TBL.make||ses!==R.xr.getSession()){a.delete();return;}TBL.anchor=a;if(a.requestPersistentHandle){TBL.id=await a.requestPersistentHandle();saveTbl();}}).catch(()=>0);}catch(e){}}}
+  if(TBL.anchor&&!TBL.ask){const p=xf.getPose(TBL.anchor.anchorSpace,ref);if(p){const a=p.transform.position,q=p.transform.orientation;tblG.position.set(a.x,a.y,a.z);tblG.quaternion.set(q.x,q.y,q.z,q.w);if(!TBL.ready){TBL.ready=true;showTable();showTabs();}}}
+  for(const h of hands)if(h.from)spanTable(h.from,h.c.position,h.yaw,false);}
+function recallTable(ses){TBL.ready=false;TBL.anchor=null;if(TBL.id&&ses.restorePersistentAnchor)Promise.resolve(ses.restorePersistentAnchor(TBL.id)).then(a=>{if(!TBL.ready)TBL.anchor=a;}).catch(()=>0);} // not found (another room): the button asks again
+
 // over each screen, in the headset only: buttons that turn you to another screen
 // the last one opens the choice of background
-const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*320,20,300,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1610,20,300,80,'Desk',()=>setDesk(true),false);btn(g,zone,1930,20,300,80,'Background',()=>openPicker(p[2]+ringDeg),false);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
+const tabs=PLACES.map(p=>{const s=new Screen(p[2],63,2240,120,(g,w,h,zone)=>{PLACES.forEach((q,i)=>btn(g,zone,10+i*278,20,262,80,q[1],()=>slideTo(q[0]),q==p));btn(g,zone,1400,20,262,80,'Desk',()=>setDesk(true),false);btn(g,zone,1678,20,262,80,'Background',()=>openPicker(p[2]+ringDeg),false);if(arNow)btn(g,zone,1956,20,262,80,'My table',myTable,TBL.ready&&TBL.on);},{r:4.25,high:.26,y:3.5});s.paint();s.mesh.visible=false;return s;});
 
 const picker=new Screen(0,52,1720,900,drawPicker,{r:3.5,high:1.75,y:2.2,fixed:true});picker.on=false;const paint0=picker.paint;picker.paint=function(){paint0.call(this);this.mesh.visible=this.on;};
 (async()=>{try{const x=await box(o=>o.get('photo'));if(x)await takePhoto(x);}catch(e){}queue.add(picker);setPlace(savedPlace);})();
@@ -330,7 +371,7 @@ function deskParts(){
   const shade=new THREE.Mesh(new THREE.ShapeGeometry(fl,48),new THREE.MeshBasicMaterial({color:'#000000',transparent:true,opacity:.32,depthWrite:false}));shade.rotation.x=-Math.PI/2;shade.position.set(0,.007,DZ);deskG.add(shade);
 }
 // the desk's own buttons, on the desk in front of the screens (headset only; the page has the same ones at the top)
-const bar=new Screen(0,72,2000,170,(g,w,h,zone)=>{let x=60;[['Bigger',340,()=>resize(1),sizeNo<SIZES.length-1],['Smaller',340,()=>resize(-1),sizeNo>0],['Background',450,()=>openPicker(ringDeg),true],['Boards around me',630,()=>setDesk(false),true]].forEach(b=>{g.globalAlpha=b[3]?1:.45;btn(g,zone,x,25,b[1],120,b[0],b[2]);g.globalAlpha=1;x+=b[1]+40;});},{r:1.5,high:.16,y:.87});
+const bar=new Screen(0,88.56,2460,170,(g,w,h,zone)=>{let x=60;[['Bigger',340,()=>resize(1),sizeNo<SIZES.length-1],['Smaller',340,()=>resize(-1),sizeNo>0],['Background',450,()=>openPicker(ringDeg),true],['Boards around me',630,()=>setDesk(false),true],['My table',400,myTable,arNow]].forEach(b=>{g.globalAlpha=b[3]?1:.45;btn(g,zone,x,25,b[1],120,b[0],b[2]);g.globalAlpha=1;x+=b[1]+40;});},{r:1.5,high:.16,y:.87});
 function showTabs(on=R.xr.isPresenting){ [...tabs,bar].forEach(s=>{const w=on&&(s==bar)==desk;if(w)s.paint();s.mesh.visible=w;}); }
 function setDesk(on,stay){
   if(!S.equity.deskGeo)deskParts();desk=on;try{localStorage.setItem('vrroom-layout',on?'desk':'ring');}catch(e){}
@@ -348,7 +389,7 @@ var woodT;{ let q=7;const rnd=()=>(q=(q*16807)%2147483647)/2147483647,put=(m,y)=
   put(new THREE.Mesh(new THREE.CylinderGeometry(.92,.9,.045,96),[edge,top,edge]),.8);put(new THREE.Mesh(new THREE.CylinderGeometry(.05,.05,.76,32),metal),.4);put(new THREE.Mesh(new THREE.CylinderGeometry(.34,.36,.025,64),metal),.0125);
   const sh=put(new THREE.Mesh(new THREE.PlaneGeometry(2.7,2.7),new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,map:paint(256,256,(g,w)=>{const r=g.createRadialGradient(128,128,20,128,128,128);r.addColorStop(0,'rgba(0,0,0,.6)');r.addColorStop(.6,'rgba(0,0,0,.35)');r.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=r;g.fillRect(0,0,w,w);})})),.006);sh.rotation.x=-Math.PI/2;tableG.visible=false; }const items=new THREE.Group();tableG.add(items);
 function buildTable(){
-  items.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose();}});items.clear();cols=[];card=null;tableG.visible=!desk;
+  items.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose();}});items.clear();cols=[];card=null;tableG.visible=!desk&&!TBL.ask;
   const P=live.pos.slice(0,18),per=P.length>12?6:P.length>7?Math.ceil(P.length/2):7,rows=Math.ceil(P.length/per),max=Math.max(1,...P.map(p=>Math.abs(p[8]+p[9])));
   const label=(w,h,x,y,z,tex,tilt)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({transparent:true,map:tex}));m.position.set(x,y,z);m.rotation.x=tilt;items.add(m);return m;};
   if(!P.length){label(.9,.16,0,.87,-1.7,paint(1080,192,(g,w,h)=>txt(g,'No open trades',w/2,126,F(700,100),INK,'center')),-.95);return;}
@@ -367,9 +408,9 @@ function pick(id){
 
 // ==== pointing: finger, mouse, controllers and hands all go through here ====
 const ray=new THREE.Raycaster();
-function hitRay(){ const L=[picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),bar.mesh,...(desk?[]:cols)].filter(m=>m.visible); if(card&&!desk)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
+function hitRay(){ const L=(TBL.ask?[guide.mesh]:[plate.mesh,picker.mesh,...Object.values(S).map(s=>s.mesh),...tabs.map(s=>s.mesh),bar.mesh,...(desk?[]:cols)]).filter(m=>m.visible); if(card&&!desk&&!TBL.ask)L.push(card); const h=ray.intersectObjects(L)[0]; if(!h)return null;
   if(h.object===card)return {p:h.point,d:h.distance}; if(h.object.userData.id)return {p:h.point,d:h.distance,f:()=>pick(h.object.userData.id)};
-  const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f}; }
+  const z=h.object.userData.screen.at(h.uv);return {p:h.point,d:h.distance,f:z&&z.f,table:h.object==plate.mesh}; }
 
 // ==== flat view: phone, laptop, headset browser window ====
 const HOME=.3,VIEWS={equity:[0,3],strategies:[-80,6,1.25],stats:[80,6,1.25],calendar:[150,6,1.25],risk:[-146,6,1.4],trades:[0,-15,.9]};
@@ -394,22 +435,23 @@ cv.addEventListener('keydown',e=>{const k={ArrowLeft:[-8,0],ArrowRight:[8,0],Arr
 
 // ==== headset ====
 let pose=null,placed=false,latch=false,aDown=false;
-const hands=[0,1].map(i=>{const c=R.xr.getController(i),l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:lin(WARM),transparent:true,opacity:.7})),dot=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:'#ffffff'}));
-  dot.visible=false;c.add(l);rig.add(c);scene.add(dot);const me={c,l,dot,grab:null};
-  c.addEventListener('selectstart',()=>{if(!held)me.grab={a:aimDeg(c),ring:ringDeg,drag:false,by:0};});
-  c.addEventListener('select',()=>{if(me.grab&&me.grab.drag)return;const h=point(c);if(h&&h.f)h.f();}); // a drag is not a click
-  c.addEventListener('selectend',()=>{const g=me.grab;me.grab=null;if(!g||!g.drag)return;held=false;if(desk){ringTo=ringDeg;return;}const was=nearest(front()-g.ring),now=nearest(front()-ringDeg);slideTo((now==was&&Math.abs(g.by)>8?beside(was,g.by<0?1:-1):now)[0]);});
+const hands=[0,1].map(i=>{const c=R.xr.getController(i),l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:lin(WARM),transparent:true,opacity:.7})),dot=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true}));
+  dot.visible=false;dot.renderOrder=l.renderOrder=13;c.add(l);rig.add(c);scene.add(dot);const me={c,l,dot,grab:null,from:null,yaw:0};
+  c.addEventListener('selectstart',()=>{if(TBL.ask){const h=point(c);if(!(h&&h.f)&&!hands.some(x=>x.from)){me.yaw=headLocal();me.from=c.position.clone();}return;}if(!held&&!overTable(c))me.grab={a:aimDeg(c),ring:ringDeg,drag:false,by:0};});
+  c.addEventListener('select',()=>{if(me.from||me.grab&&me.grab.drag)return;const h=point(c);if(h&&h.f&&(h.table||!overTable(c)))h.f();}); // a drag is not a click
+  c.addEventListener('selectend',()=>{if(me.from){const a=me.from;me.from=null;spanTable(a,c.position,me.yaw,true);me.grab=null;return;}const g=me.grab;me.grab=null;if(!g||!g.drag)return;held=false;if(desk){ringTo=ringDeg;return;}const was=nearest(front()-g.ring),now=nearest(front()-ringDeg);slideTo((now==was&&Math.abs(g.by)>8?beside(was,g.by<0?1:-1):now)[0]);});
   return me;});
 function aimDeg(c){ // where the pointer meets the wall of boards, in degrees to the right
   c.updateWorldMatrix(true,false);const o=new THREE.Vector3().setFromMatrixPosition(c.matrixWorld),d=new THREE.Vector3(0,0,-1).transformDirection(c.matrixWorld),a=d.x*d.x+d.z*d.z,b=o.x*d.x+o.z*d.z,k=(-b+Math.sqrt(Math.max(0,b*b-a*(o.x*o.x+o.z*o.z-18.5))))/Math.max(a,1e-3);return Math.atan2(o.x+d.x*k,-(o.z+d.z*k))*180/Math.PI; }
 function point(c){c.updateWorldMatrix(true,false);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);return M?hitRay():null;}
+const headLocal=()=>headYaw();
 const headYaw=()=>{const q=pose.orientation,f=new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(q.x,q.y,q.z,q.w));return Math.atan2(f.x,-f.z);}; // right = positive
 function turnTo(deg){ // stand in the middle, facing that screen
   if(!pose)return;const a=headYaw()-rad(deg),p=pose.position;rig.rotation.y=a;rig.position.set(-(p.x*Math.cos(a)+p.z*Math.sin(a)),0,HOME-(-p.x*Math.sin(a)+p.z*Math.cos(a)));rig.updateMatrixWorld(true);}
 async function enter(mode=camOk?'immersive-ar':'immersive-vr'){
-  try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking']});placed=false;
-    s.addEventListener('end',()=>{world.visible=true;showTabs(false);picker.on=false;picker.mesh.visible=false;hands.forEach(h=>h.dot.visible=false);pose=null;held=false;hands.forEach(h=>h.grab=null);ringDeg=ringTo=0;ring.rotation.y=0;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
-    await R.xr.setSession(s);showTabs(true);picker.on=false;picker.mesh.visible=false;world.visible=!(myRoom&&mode=='immersive-ar');
+  try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking','anchors']});placed=false;
+    s.addEventListener('end',()=>{arNow=TBL.ask=TBL.ready=TBL.make=false;TBL.anchor=null;guide.mesh.visible=false;ring.visible=true;tableG.visible=!desk&&!!M;hands.forEach(h=>h.from=null);showTable();world.visible=true;showTabs(false);picker.on=false;picker.mesh.visible=false;hands.forEach(h=>h.dot.visible=false);pose=null;held=false;hands.forEach(h=>h.grab=null);ringDeg=ringTo=0;ring.rotation.y=0;rig.position.set(0,0,0);rig.rotation.y=0;rig.updateMatrixWorld(true);setTimeout(size,50);});
+    await R.xr.setSession(s);arNow=mode=='immersive-ar'&&s.environmentBlendMode!='opaque';recallTable(s);showTabs(true);picker.on=false;picker.mesh.visible=false;world.visible=worldOn();
   }catch(e){note('The headset did not start: '+e.message);}
 }
 $('vr').onclick=()=>enter();$('big').onclick=()=>resize(1);$('small').onclick=()=>resize(-1);$('lay').onclick=()=>setDesk(!desk);$('bg').onclick=()=>openPicker(ty);
@@ -422,8 +464,8 @@ function frame(t,xf){
       if(Math.abs(ax)>.7){if(!latch){latch=true;if(desk)ringTo-=Math.sign(ax)*40;else slideTo(beside(nearest(front()-ringTo),Math.sign(ax))[0]);}}else if(Math.abs(ax)<.3)latch=false;
       const a=[...R.xr.getSession().inputSources].some(s=>s.gamepad&&s.gamepad.buttons[4]&&s.gamepad.buttons[4].pressed);if(a&&!aDown&&camOk)setRoom(!myRoom);aDown=a;} // A or X: same switch
     for(const h of hands)if(h.grab){const g=h.grab,by=wrap(aimDeg(h.c)-g.a);if(!g.drag&&Math.abs(by)>5&&!held)g.drag=held=true;if(g.drag){g.by=by;ringDeg=ringTo=g.ring+by*1.4;}}
-    if(!held)ringDeg+=(ringTo-ringDeg)*(calm?1:.14);ring.rotation.y=-rad(ringDeg);
-    hands.forEach(h=>{const q=h.c.visible?point(h.c):null;h.dot.visible=!!q;h.l.scale.z=q?q.d:2;if(q){h.dot.position.copy(q.p);h.dot.scale.setScalar(q.d*(q.f?.006:.0035));}});
+    keepTable(xf);if(!held)ringDeg+=(ringTo-ringDeg)*(calm?1:.14);ring.rotation.y=-rad(ringDeg);
+    hands.forEach(h=>{let q=h.c.visible?point(h.c):null;const typing=overTable(h.c)&&!(q&&q.table);if(typing)q=null;h.l.visible=!typing;h.dot.visible=!!q;h.l.scale.z=q?q.d:2;if(q){h.dot.position.copy(q.p);h.dot.scale.setScalar(q.d*(q.f?.006:.0035));}});
   }else{yaw+=(ty-yaw)*.1;pitch+=(tp-pitch)*.1;cam.rotation.set(rad(pitch),-rad(yaw),0);cam.position.set(-Math.sin(rad(yaw))*back,1.65,HOME+Math.cos(rad(yaw))*back);}
   R.render(scene,cam);
 }
